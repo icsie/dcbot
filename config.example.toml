@@ -1,0 +1,21 @@
+# 以下 ID 均為假資料。Token 只從環境變數 DISCORD_TOKEN 讀取。
+owner_id = 101
+guild_id = 102
+timezone = "Asia/Taipei"
+reminder_time = 08:00:00
+backup_time = 03:00:00
+data_dir = "data"
+backup_dir = "backups"
+
+[channels]
+inbox = 201
+work = 202       # 工作
+life = 203       # 生活
+study = 204      # 學習
+ideas = 205      # 想法
+favorites = 206  # 收藏
+todos = 207      # 待辦
+reminders = 208  # 提醒
+search = 209     # 查詢
+ai = 210         # ai討論
+admin = 211      # 管理
