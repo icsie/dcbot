@@ -1,0 +1,47 @@
+# Local credentials and settings
+.env
+.env.*
+!.env.example
+/.envrc
+/config.toml
+/config.json
+/config.yaml
+/config.yml
+/config.local.*
+/secrets/
+
+# Private records, attachments, logs and backups
+/data/
+/attachments/
+/logs/
+/backups/
+*.log
+*.log.*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+
+# Python development and tests
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Local editor and OS files
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
