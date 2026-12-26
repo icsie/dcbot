@@ -11,6 +11,9 @@ from .health import Health
 
 from .config import Settings
 from .routing import Purpose, Router, Source
+from .rule_admin import RuleAdmin
+from .life import capture
+from . import channel_tracking, life_notices, reports
 from .records import Records
 from .search import Search
 
@@ -67,6 +70,71 @@ class ReminderView(discord.ui.View):
       await interaction.response.send_message("無法操作此提醒。", ephemeral=True)
 
 
+async def life_action(interaction, message, action, value=None):
+  client = interaction.client
+  if not client.authorized_reminder(interaction):
+    await interaction.response.send_message("無法操作此提醒。", ephemeral=True)
+    return
+  async with client.delivery_lock:
+    result = await asyncio.to_thread(life_notices.act, client.records, client.reminder_source,
+                                     message, action, client.health.clock(), value)
+  if isinstance(result, tuple):
+    await interaction.response.send_modal(LifeReading(message, result[1]))
+  else:
+    await interaction.response.send_message(result, ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
+
+
+class LifeReading(discord.ui.Modal, title="完成生活事項"):
+  def __init__(self, message, label):
+    super().__init__()
+    self.message = message
+    self.reading = discord.ui.TextInput(label=label, max_length=11)
+    self.add_item(self.reading)
+
+  async def on_submit(self, interaction):
+    await life_action(interaction, self.message, "完成", self.reading.value.strip())
+
+
+class LifeView(discord.ui.View):
+  def __init__(self):
+    super().__init__(timeout=None)
+
+  @discord.ui.button(label="完成", custom_id="life:done", style=discord.ButtonStyle.success)
+  async def done(self, interaction, button):
+    await life_action(interaction, interaction.message.id, "完成")
+
+  @discord.ui.button(label="稍後提醒（24 小時）", custom_id="life:later")
+  async def later(self, interaction, button):
+    await life_action(interaction, interaction.message.id, "延後")
+
+  @discord.ui.button(label="查看紀錄", custom_id="life:history")
+  async def show(self, interaction, button):
+    await life_action(interaction, interaction.message.id, "查看")
+
+
+class TrackingView(discord.ui.View):
+  def __init__(self):
+    super().__init__(timeout=None)
+
+  async def respond(self, interaction, later):
+    client = interaction.client
+    result = "無法操作。"
+    if client.authorized_reminder(interaction):
+      async with client.delivery_lock:
+        result = await asyncio.to_thread(channel_tracking.act, client.records, client.reminder_source,
+                                         interaction.message.id, client.health.clock(), later)
+    await interaction.response.send_message(result, ephemeral=True)
+
+  @discord.ui.button(label="完成追蹤", custom_id="tracking:done", style=discord.ButtonStyle.success)
+  async def done(self, interaction, button):
+    await self.respond(interaction, False)
+
+  @discord.ui.button(label="明天再提醒", custom_id="tracking:later")
+  async def later(self, interaction, button):
+    await self.respond(interaction, True)
+
+
 class RecordClient(discord.Client):
   def __init__(self, settings: Settings):
     intents = discord.Intents.none()
@@ -76,8 +144,8 @@ class RecordClient(discord.Client):
     super().__init__(intents=intents, max_messages=None)
     self.router = Router(settings.owner_id, settings.guild_id, settings.channels)
     self.records = Records(settings.data_dir, self.router)
-    self.search = Search(self.records)
-    self.changes = Changes(self.records)
+    self.search = Search(self.records, lambda: self.health.clock())
+    self.changes = Changes(self.records, settings.timezone)
     self.health = Health(settings)
     self.reminder_unavailable = False
     self.backup_lock = asyncio.Lock()
@@ -85,6 +153,8 @@ class RecordClient(discord.Client):
                                settings.channels["admin"], False, False)
     self.delivery_lock = asyncio.Lock()
     self.write_lock = asyncio.Lock()
+    self.rule_admin = RuleAdmin(settings.data_dir / "dcbot.sqlite3", self.admin_source)
+    self.timezone = settings.timezone
     self.todos = Todos(settings)
     self.reminder_source = Source(settings.owner_id, settings.guild_id,
                                   settings.channels["reminders"], False, False)
@@ -97,6 +167,8 @@ class RecordClient(discord.Client):
 
   async def setup_hook(self):
     self.add_view(ReminderView())
+    self.add_view(LifeView())
+    self.add_view(TrackingView())
     self.scan.start()
     self.daily.start()
 
@@ -130,8 +202,30 @@ class RecordClient(discord.Client):
       self.health.last_scan = self.health.clock().isoformat(timespec="seconds")
       async with self.delivery_lock:
         await self.dispatch_due()
+        await self.dispatch_reports()
     except Exception as error:
       await asyncio.to_thread(self.health.error, "提醒掃描", type(error).__name__)
+
+  async def dispatch_reports(self):
+    source = self.reminder_source
+    channel = self.get_channel(source.channel_id)
+    while (private_channel(channel, source, self.user.id)
+           and channel.guild.id == source.guild_id):
+      job = await asyncio.to_thread(reports.claim, self.records, source, self.health.clock())
+      if not job:
+        return
+      ticket, text = job
+      try:
+        for offset in range(0, len(text), 900):
+          if not private_channel(channel, source, self.user.id):
+            raise PermissionError
+          await channel.send(text[offset:offset+900], suppress_embeds=True,
+                             allowed_mentions=discord.AllowedMentions.none())
+      except Exception as error:
+        await asyncio.to_thread(reports.settle, self.records, source, ticket, False)
+        await asyncio.to_thread(self.health.error, "報表", f"報表 #{ticket} {type(error).__name__}")
+        return
+      await asyncio.to_thread(reports.settle, self.records, source, ticket, True)
 
   async def dispatch_due(self):
     source = self.reminder_source
@@ -156,6 +250,37 @@ class RecordClient(discord.Client):
         await asyncio.to_thread(self.health.error, "提醒", f"通知 #{ticket} {code}")
       else:
         await asyncio.to_thread(self.todos.settle, source, ticket, sent.id)
+
+    while private_channel(channel, source, self.user.id):
+      job = await asyncio.to_thread(life_notices.claim, self.records, source, self.health.clock())
+      if not job:
+        break
+      ticket, text = job
+      try:
+        sent = await channel.send(text, view=LifeView(), suppress_embeds=True,
+                                  allowed_mentions=discord.AllowedMentions.none())
+      except Exception as error:
+        await asyncio.to_thread(life_notices.settle, self.records, source, ticket,
+                                forbidden=isinstance(error, discord.Forbidden))
+        await asyncio.to_thread(self.health.error, "提醒", f"生活提醒 #{ticket} {type(error).__name__}")
+        break
+      else:
+        await asyncio.to_thread(life_notices.settle, self.records, source, ticket, sent.id)
+
+    while private_channel(channel, source, self.user.id):
+      job = await asyncio.to_thread(channel_tracking.claim, self.records, source, self.health.clock())
+      if not job:
+        break
+      key, text = job
+      try:
+        sent = await channel.send(text, view=TrackingView(), suppress_embeds=True,
+                                  allowed_mentions=discord.AllowedMentions.none())
+      except Exception as error:
+        await asyncio.to_thread(channel_tracking.settle, self.records, source, key, None)
+        await asyncio.to_thread(self.health.error, "追蹤", f"記錄 #{key} {type(error).__name__}")
+        break
+      else:
+        await asyncio.to_thread(channel_tracking.settle, self.records, source, key, sent.id)
 
   async def reply_private(self, channel, source, text):
     for start in range(0, len(text), 900):
@@ -183,9 +308,15 @@ class RecordClient(discord.Client):
     if (author.get("bot") or data.get("webhook_id") or
         str(author.get("id", source.user_id)) != str(source.user_id)):
       return
-    async with self.records.lock:
-      await asyncio.to_thread(self.changes.edit, source, event.message_id,
-                              data["content"], datetime.fromisoformat(data["edited_timestamp"]))
+    channel = self.get_channel(source.channel_id)
+    private = bool(self.user and private_channel(channel, source, self.user.id)
+                   and channel.guild.id == source.guild_id)
+    async with self.records.lock, self.delivery_lock:
+      result = await asyncio.to_thread(self.changes.edit, source, event.message_id,
+                                       data["content"], datetime.fromisoformat(data["edited_timestamp"]),
+                                       private)
+    if private and isinstance(result, str):
+      await self.reply_private(channel, source, result)
 
   async def on_raw_message_delete(self, event):
     await self.mark_missing(event, [event.message_id])
@@ -220,6 +351,14 @@ class RecordClient(discord.Client):
     if text in ("狀態", "事件") or text.startswith("事件 "):
       return await asyncio.to_thread(self.health.report, text)
     async with self.records.lock, self.delivery_lock:
+      if text.startswith(channel_tracking.COMMANDS):
+        return await asyncio.to_thread(channel_tracking.command, self.records, source, text, self.health.clock())
+      if text.startswith(("預覽", "查看報表", "設定報表")):
+        return await asyncio.to_thread(reports.command, self.records, source, text, self.health.clock())
+      if text.startswith("核對生活提醒"):
+        return await asyncio.to_thread(life_notices.reconcile, self.records, source, text)
+      if text and text.split()[0].endswith("規則"):
+        return await asyncio.to_thread(self.rule_admin.command, source, text, self.health.clock())
       if text == "重試清理":
         remaining = await asyncio.to_thread(self.changes.cleanup, source)
         return f"待清理附件剩餘 {remaining} 個。"
@@ -291,7 +430,16 @@ class RecordClient(discord.Client):
       print(f"記錄 #{number} 已存妥。")
     if private:
       async with self.write_lock:
+        summary = None
+        if route.name == "生活":
+          async with self.delivery_lock:
+            summary = await asyncio.to_thread(capture, self.records, source, number, self.timezone)
+        elif route.name in channel_tracking.CHANNELS:
+          async with self.delivery_lock:
+            summary = await asyncio.to_thread(channel_tracking.capture, self.records, source, number, self.timezone)
         hint = await asyncio.to_thread(self.search.hint, source, number)
+        if summary:
+          hint = "\n".join(filter(None, (summary, hint)))
       if failures:
         hint = f"附件未存妥：{failures}。" + (hint or "")
       if hint:

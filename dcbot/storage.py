@@ -37,7 +37,7 @@ def _create_v1(db: sqlite3.Connection, owner: str, guild: str) -> None:
 
 
 def _backup(path: Path) -> None:
-  snapshot = path.with_name(f"before-v6-{uuid4().hex}.sqlite3")
+  snapshot = path.with_name(f"before-v9-{uuid4().hex}.sqlite3")
   with closing(open_database(path)) as source, closing(open_database(snapshot)) as copy:
     source.backup(copy)
     if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
@@ -88,7 +88,7 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
       version = db.execute("PRAGMA user_version").fetchone()[0]
       if version == 0:
         _create_v1(db, owner, guild)
-      elif version not in (1, 2, 3, 4, 5, 6):
+      elif version not in (1, 2, 3, 4, 5, 6, 7, 8, 9):
         raise StorageError("不支援此資料庫版本，請使用相容程式，勿重建原檔。")
       match = db.execute("""
         SELECT space.id FROM space JOIN owner ON owner.user_id = space.owner_id
@@ -96,7 +96,7 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
       """, (owner, guild)).fetchone()
       if match is None:
         raise StorageError("私人空間歸屬不符，請核對 owner_id、guild_id 與 data_dir。")
-      if version in (1, 2, 3, 4, 5):
+      if version in (1, 2, 3, 4, 5, 6, 7, 8):
         _backup(data_dir / "dcbot.sqlite3")
       if version < 2:
         _create_v2(db)
@@ -159,5 +159,38 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
         """)
         db.execute("CREATE INDEX life_history ON life_event(subject, day, record_id)")
         db.execute("PRAGMA user_version = 6")
+      if version < 7:
+        db.execute("""
+          CREATE TABLE life_notice (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            rule_id INTEGER NOT NULL REFERENCES life_rule(id) ON DELETE CASCADE,
+            cycle TEXT NOT NULL, phase TEXT NOT NULL,
+            claimed INTEGER NOT NULL, state TEXT NOT NULL,
+            message TEXT UNIQUE, snooze INTEGER
+          )
+        """)
+        db.execute("CREATE INDEX notice_cycle ON life_notice(rule_id,cycle,id)")
+        db.execute("PRAGMA user_version = 7")
+      if version < 8:
+        db.execute("CREATE TABLE report_schedule(kind TEXT PRIMARY KEY, at_time TEXT NOT NULL)")
+        db.executemany("INSERT INTO report_schedule VALUES(?,?)",
+                       [("每日總覽", "08:00"), ("週報", "20:00"), ("月報", "08:00")])
+        db.execute("""CREATE TABLE report_delivery(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+          day TEXT NOT NULL, state TEXT NOT NULL, UNIQUE(kind,day)
+        )""")
+        db.execute("PRAGMA user_version = 8")
+      if version < 9:
+        db.execute("""CREATE TABLE channel_rule(
+          channel TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+          days INTEGER NOT NULL CHECK(days>=0), after_id INTEGER NOT NULL
+        )""")
+        db.execute("""CREATE TABLE channel_item(
+          record_id INTEGER PRIMARY KEY REFERENCES record(id) ON DELETE CASCADE,
+          channel TEXT NOT NULL REFERENCES channel_rule(channel),
+          due INTEGER NOT NULL, state TEXT NOT NULL, message TEXT UNIQUE
+        )""")
+        db.execute("CREATE INDEX channel_due ON channel_item(state,due)")
+        db.execute("PRAGMA user_version = 9")
   except (OSError, sqlite3.Error):
     raise StorageError("無法初始化 SQLite，請檢查資料目錄權限、檔案完整性與鎖定狀態。") from None

@@ -102,6 +102,7 @@ class Health:
     with closing(readonly(self.settings.data_dir / "dcbot.sqlite3")) as db:
       failed = db.execute("SELECT count(*) FROM attachment WHERE status!='saved'").fetchone()[0]
       unknown = db.execute("SELECT count(*) FROM delivery WHERE state IN ('sending','unknown')").fetchone()[0]
+      unknown += db.execute("SELECT count(*) FROM life_notice WHERE state IN ('sending','unknown')").fetchone()[0]
     return (f"Bot 執行中｜最近排程檢查 {self.last_scan or '尚未執行'}\n"
             f"未存妥附件 {failed}，待核對通知 {unknown}\n"
             f"最近備份 {self.describe(last)}\n最近成功 {self.describe(success)}")

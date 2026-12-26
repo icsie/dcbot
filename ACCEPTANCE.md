@@ -1,4 +1,35 @@
-# dcbot 第一版驗收紀錄
+# dcbot 驗收紀錄
+
+## v1.1 T16 離線整合驗收
+
+2026-12-26，SQLite v9。L12 專項 6 項通過，完整離線測試 105 項通過（包含這 6 項及原有回歸案例）。`pip check` 無相依衝突。測試使用隔離目錄、合成資料及模擬 Discord。未操作正式資料庫或連線正式 Discord。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -k L12 -v
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests
+```
+
+| [T16 測試](tests/test_acceptance.py) | 核對結果 |
+| --- | --- |
+| L12_fitness_edit_keep_delete | 編輯後健身狀態和週報同步更新。刪除要求保留進度，確認刪除才移除事件。 |
+| L12_recompute_mileage_and_cancel_snooze | 修正里程後重算增量。已不符合條件的延後通知不送，舊按鈕失效。失去基準的讀數保留原文供補報。 |
+| L12_preserve_later_absolute_reading | 修正後超過後續儀表讀數的事件不計入進度，保留已確認的後續讀數。 |
+| L12_channel_delete_cancels_pending | 確認刪除工作記錄後不再發出關聯提醒。 |
+| L12_v9_restore_without_redelivery | 備份還原到新目錄後，保留生活規則、通知、報表排程及跨頻道追蹤。已送通知不重送，操作還原副本不影響來源。 |
+| L12_permission_rejection | 非私人頻道、非本人、錯誤伺服器或錯誤管理入口不得操作。 |
+
+### v1.1 私人測試伺服器清單（尚未實測）
+
+使用獨立測試目錄與測試記錄。以下各項在離線驗收以外另行核對。
+
+- [ ] 在 #管理 建立「驗收健身／舉啞鈴 每天」，確認預覽後等候 #提醒。重啟後核對同日未重送。
+- [ ] 在 #生活 傳「驗收健身 舉啞鈴完成」，到 #查詢 輸入「驗收健身狀態」，並在 #管理 預覽週報。將同一訊息改成「今天休息」，核對兩處進度同步撤回，再改回完成。
+- [ ] 刪除上述測試訊息，確認 #管理 待確認清單、來源編號與原文相符後，只對該測試記錄執行「確認刪除 編號」。核對進度與搜尋結果。
+- [ ] 試用 #提醒 的完成、延後、查看紀錄、里程表單及跨頻道追蹤按鈕。確認 #管理 預覽不占用正式報表排程。
+- [ ] 依 README 執行隔離還原演練並檢查通知狀態。不要讓正式 Bot 與還原副本同時連線。
+
+## v1.0 第一版驗收紀錄
 
 2026-12-26，Windows、Python 3.14.3、SQLite 結構 v5。新建虛擬環境後由 requirements.txt 安裝，pip check 無相依衝突。完整離線測試 58 項通過，涵蓋 SRS 第 6 節的 26 個案例。以下結果限於合成資料與模擬事件。
 

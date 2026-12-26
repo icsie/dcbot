@@ -97,8 +97,30 @@ class RuleStorageTests(unittest.TestCase):
       db.execute("DELETE FROM record WHERE id=4")
       self.assertEqual(status(db, "甲", START)["對調"].progress[0].target, 150000)
 
+  def test_L07_upgrade_v6(self):
+    with closing(open_database(self.path)) as db, db:
+      db.execute("DROP TABLE channel_item")
+      db.execute("DROP TABLE channel_rule")
+      db.execute("DROP TABLE report_schedule")
+      db.execute("DROP TABLE report_delivery")
+      db.execute("DROP TABLE life_notice")
+      db.execute("PRAGMA user_version=6")
+      add_rule(db, "甲", "保養", START, Rule((Condition("delta", 5000, "里程"),)))
+      save_event(db, "甲", Event(1, START, "保養", {"里程": 140000}))
+    initialize_database(self.root, 11, 22)
+    with closing(open_database(self.path)) as db:
+      self.assertEqual(status(db, "甲", START)["保養"].progress[0].target, 145000)
+      self.assertEqual(db.execute("SELECT count(*) FROM life_notice").fetchone(), (0,))
+    with closing(open_database(next(self.root.glob("before-v9-*")))) as db:
+      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
+
   def test_L02_v5_rollback_retry_preserves_todo(self):
     with closing(open_database(self.path)) as db, db:
+      db.execute("DROP TABLE channel_item")
+      db.execute("DROP TABLE channel_rule")
+      db.execute("DROP TABLE report_schedule")
+      db.execute("DROP TABLE report_delivery")
+      db.execute("DROP TABLE life_notice")
       db.execute("DROP TABLE life_event")
       db.execute("DROP TABLE life_rule")
       db.execute("PRAGMA user_version=5")
@@ -111,10 +133,10 @@ class RuleStorageTests(unittest.TestCase):
       self.assertFalse(db.execute("SELECT name FROM sqlite_schema WHERE name LIKE 'life_%' AND type='table'").fetchall())
       db.execute("DROP INDEX life_history")
     initialize_database(self.root, 11, 22)
-    snapshots = list(self.root.glob("before-v6-*"))
+    snapshots = list(self.root.glob("before-v9-*"))
     self.assertEqual(len(snapshots), 2)
     for path in [self.path, *snapshots]:
       with closing(open_database(path)) as db:
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6 if path == self.path else 5,))
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9 if path == self.path else 5,))
         self.assertEqual(db.execute("SELECT prompt FROM todo").fetchall(), [("既有待辦",)])
         self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])

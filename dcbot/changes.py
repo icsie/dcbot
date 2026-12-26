@@ -1,27 +1,39 @@
 """同步 Discord 原文，透過私人管理頻道確認地端刪除。"""
 
-from datetime import UTC
+from datetime import UTC, date
 import re
 
 from .routing import Purpose
+from .channel_tracking import CHANNELS, matches
+from . import life
 from .storage import StorageError
 
 
 class Changes:
-  def __init__(self, records):
+  def __init__(self, records, timezone):
     self.records = records
+    self.timezone = timezone
 
-  def edit(self, source, message_id, content, edited):
+  def edit(self, source, message_id, content, edited, private=False):
     stamp = edited.astimezone(UTC).isoformat(timespec="microseconds")
     with self.records._session(source, write=True) as (db, route):
       if route.purpose not in (Purpose.RECORD, Purpose.DISCUSSION, Purpose.TODO):
         return False
-      return bool(db.execute("""
+      updated = db.execute("""
         UPDATE record SET content=?, edited_utc=?
         WHERE space_id=1 AND author_id=? AND channel_id=? AND message_id=?
           AND source_state='active' AND (edited_utc IS NULL OR edited_utc < ?)
+        RETURNING id,created_utc
       """, (content, stamp, str(source.user_id), str(source.channel_id),
-            str(message_id), stamp)).rowcount)
+            str(message_id), stamp)).fetchone()
+      if updated and route.purpose == Purpose.RECORD and route.name in CHANNELS and not matches(route.name, content):
+        db.execute("DELETE FROM channel_item WHERE record_id=?", (updated["id"],))
+      if updated and route.name == "生活" and (private or db.execute(
+          "SELECT 1 FROM life_event WHERE record_id=?", (updated["id"],)).fetchone()):
+        warning = life.revise(db, updated["id"], content, updated["created_utc"], self.timezone)
+        if warning:
+          return f"原文 #{updated['id']} 已更新。{warning}"
+      return bool(updated)
 
   def missing(self, source, message_ids):
     # 刪除事件沒有作者，僅接受資料庫中已驗證過歸屬的原訊息。
@@ -82,8 +94,16 @@ class Changes:
       if action == "保留":
         db.execute("UPDATE record SET source_state='kept' WHERE id=?", (number,))
         return f"已保留記錄 #{number}。"
+      event = db.execute("SELECT subject,day FROM life_event WHERE record_id=?", (number,)).fetchone()
       self._remove(db, number, row["message_id"])
-    return f"已刪除地端記錄 #{number} 與關聯排程。"
+      answer = f"已刪除地端記錄 #{number} 與關聯排程。"
+      if event:
+        subject = event["subject"]
+        skipped = life.recalculate(db, subject, life.definitions(db).get(subject, {}), self.timezone,
+                                   (date.fromisoformat(event["day"]), int(number)))
+        if skipped:
+          answer += "以下記錄已保留原文，請補報總里程：" + "、".join(map(str, skipped))
+    return answer
 
   @staticmethod
   def _remove(db, number, message_id):

@@ -23,7 +23,7 @@ class StorageTests(unittest.TestCase):
     for _ in range(2):
       initialize_database(self.data, 2**64 - 1, 22)
     with closing(open_database(self.path)) as db:
-      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
+      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
       self.assertEqual(db.execute("SELECT * FROM owner").fetchall(), [(str(2**64 - 1),)])
       self.assertEqual(db.execute("SELECT * FROM space").fetchall(), [(1, str(2**64 - 1), "22")])
       with self.assertRaises(sqlite3.IntegrityError):
@@ -35,6 +35,42 @@ class StorageTests(unittest.TestCase):
       with self.assertRaisesRegex(StorageError, "歸屬不符"):
         initialize_database(self.data, owner, guild)
     initialize_database(self.data, 11, 22)
+
+  def test_L11_v8_upgrade_preserves_reports(self):
+    initialize_database(self.data, 11, 22)
+    with closing(open_database(self.path)) as db, db:
+      db.execute("DROP TABLE channel_item")
+      db.execute("DROP TABLE channel_rule")
+      db.execute("UPDATE report_schedule SET at_time='07:30' WHERE kind='每日總覽'")
+      db.execute("PRAGMA user_version=8")
+    initialize_database(self.data, 11, 22)
+    with closing(open_database(self.path)) as db:
+      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
+      self.assertEqual(db.execute("SELECT * FROM channel_rule").fetchall(), [])
+      self.assertEqual(db.execute("SELECT at_time FROM report_schedule WHERE kind='每日總覽'").fetchone(), ("07:30",))
+    with closing(open_database(next(self.data.glob("before-v9-*")))) as db:
+      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
+
+  def test_L10_v7_upgrade_rollback_and_retry(self):
+    initialize_database(self.data, 11, 22)
+    with closing(open_database(self.path)) as db, db:
+      db.execute("DROP TABLE channel_item")
+      db.execute("DROP TABLE channel_rule")
+      db.execute("DROP TABLE report_schedule")
+      db.execute("DROP TABLE report_delivery")
+      db.execute("PRAGMA user_version=7")
+      db.execute("CREATE VIEW report_delivery AS SELECT id FROM life_rule")
+    with self.assertRaises(StorageError):
+      initialize_database(self.data, 11, 22)
+    with closing(open_database(self.path)) as db, db:
+      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
+      self.assertFalse(db.execute("SELECT name FROM sqlite_schema WHERE name='report_schedule'").fetchone())
+      db.execute("DROP VIEW report_delivery")
+    initialize_database(self.data, 11, 22)
+    with closing(open_database(self.path)) as db:
+      self.assertEqual(dict(db.execute("SELECT * FROM report_schedule")),
+                       {"每日總覽": "08:00", "週報": "20:00", "月報": "08:00"})
+      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
 
   def test_H01_failed_migration_rolls_back_and_retries(self):
     def fail(db, owner, guild):
@@ -56,10 +92,10 @@ class StorageTests(unittest.TestCase):
       db.execute("CREATE TABLE unrelated (id INTEGER)")
       with self.assertRaisesRegex(StorageError, "未標記"):
         initialize_database(self.data, 11, 22)
-      db.execute("PRAGMA user_version = 7")
+      db.execute("PRAGMA user_version = 10")
       with self.assertRaisesRegex(StorageError, "不支援"):
         initialize_database(self.data, 11, 22)
-      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
+      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (10,))
       self.assertEqual(db.execute("SELECT name FROM sqlite_schema").fetchall(), [("unrelated",)])
 
   def test_D03_cli_without_token(self):

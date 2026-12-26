@@ -1,7 +1,10 @@
 """私人空間內的字面搜尋、分類與關聯提示。"""
 
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
+from .tracking import tracking_query
 from .routing import Purpose, ROUTES
 from .storage import StorageError
 
@@ -56,8 +59,9 @@ def page(rows, index):
 
 
 class Search:
-  def __init__(self, records):
+  def __init__(self, records, clock=None):
     self.records = records
+    self.clock = clock or (lambda: datetime.now(ZoneInfo("Asia/Taipei")))
 
   def _rows(self, db, source):
     rows = db.execute("""
@@ -99,6 +103,10 @@ class Search:
       text = text.strip()
       if not text:
         return "請輸入關鍵字。"
+      if not text.startswith(("搜尋 ", "標籤 ", "分類 ", "相關 ", "原文 ")):
+        answer = tracking_query(db, text, self.clock())
+        if answer is not None:
+          return answer
       data = self._rows(db, source)
       action = re.fullmatch(r"(原文|相關|標籤|分類)\s+([0-9]{1,19})(?:\s+(.+))?", text)
       if action:

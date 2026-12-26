@@ -49,6 +49,11 @@ class BackupTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_L02_v5_backup_can_still_restore(self):
     with closing(open_database(self.s.data_dir / "dcbot.sqlite3")) as db, db:
+      db.execute("DROP TABLE channel_item")
+      db.execute("DROP TABLE channel_rule")
+      db.execute("DROP TABLE report_schedule")
+      db.execute("DROP TABLE report_delivery")
+      db.execute("DROP TABLE life_notice")
       db.execute("DROP TABLE life_event")
       db.execute("DROP TABLE life_rule")
       db.execute("PRAGMA user_version=5")
