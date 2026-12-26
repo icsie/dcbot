@@ -1,0 +1,100 @@
+"""同步 Discord 原文，透過私人管理頻道確認地端刪除。"""
+
+from datetime import UTC
+import re
+
+from .routing import Purpose
+from .storage import StorageError
+
+
+class Changes:
+  def __init__(self, records):
+    self.records = records
+
+  def edit(self, source, message_id, content, edited):
+    stamp = edited.astimezone(UTC).isoformat(timespec="microseconds")
+    with self.records._session(source, write=True) as (db, route):
+      if route.purpose not in (Purpose.RECORD, Purpose.DISCUSSION, Purpose.TODO):
+        return False
+      return bool(db.execute("""
+        UPDATE record SET content=?, edited_utc=?
+        WHERE space_id=1 AND author_id=? AND channel_id=? AND message_id=?
+          AND source_state='active' AND (edited_utc IS NULL OR edited_utc < ?)
+      """, (content, stamp, str(source.user_id), str(source.channel_id),
+            str(message_id), stamp)).rowcount)
+
+  def missing(self, source, message_ids):
+    # 刪除事件沒有作者，僅接受資料庫中已驗證過歸屬的原訊息。
+    pending = []
+    with self.records._session(source, write=True) as (db, route):
+      if route.purpose not in (Purpose.RECORD, Purpose.DISCUSSION, Purpose.TODO):
+        return pending
+      for message_id in message_ids:
+        row = db.execute("""
+          UPDATE record SET source_state='pending'
+          WHERE space_id=1 AND author_id=? AND channel_id=? AND message_id=?
+            AND source_state='active' RETURNING id
+        """, (str(source.user_id), str(source.channel_id), str(message_id))).fetchone()
+        if row:
+          pending.append(row["id"])
+    return pending
+
+  def cleanup(self, source):
+    remaining = 0
+    with self.records._session(source, write=True) as (db, route):
+      if route.purpose != Purpose.ADMIN:
+        raise StorageError("請從管理頻道操作。")
+      for item in db.execute("SELECT attachment_id FROM file_cleanup").fetchall():
+        key = item["attachment_id"]
+        try:
+          folder = self.records.root / "attachments"
+          if folder.resolve() != self.records.root.resolve() / "attachments":
+            raise OSError
+          (folder / str(key)).unlink(missing_ok=True)
+        except OSError:
+          remaining += 1
+          continue
+        db.execute("DELETE FROM file_cleanup WHERE attachment_id=?", (key,))
+    return remaining
+
+  def manage(self, source, text):
+    with self.records._session(source, write=True) as (db, route):
+      if route.purpose != Purpose.ADMIN:
+        raise StorageError("請從管理頻道操作。")
+      owner = str(source.user_id)
+      if text == "待確認":
+        rows = db.execute("""
+          SELECT id, channel_id, created_utc, kind FROM record
+          WHERE space_id=1 AND author_id=? AND source_state='pending' ORDER BY id
+        """, (owner,))
+        return "\n".join(f"#{r['id']} <#{r['channel_id']}> {r['created_utc']} {r['kind']}"
+                         for r in rows) or "沒有待確認記錄。"
+      match = re.fullmatch(r"(保留|確認刪除) +([1-9][0-9]{0,17})", text)
+      if not match:
+        return "可用指令：待確認、保留 編號、確認刪除 編號、重試清理。"
+      action, number = match.groups()
+      row = db.execute("""
+        SELECT message_id FROM record WHERE id=? AND space_id=1 AND author_id=?
+          AND source_state='pending'
+      """, (number, owner)).fetchone()
+      if not row:
+        return "此編號沒有待確認的刪除要求。"
+      if action == "保留":
+        db.execute("UPDATE record SET source_state='kept' WHERE id=?", (number,))
+        return f"已保留記錄 #{number}。"
+      self._remove(db, number, row["message_id"])
+    return f"已刪除地端記錄 #{number} 與關聯排程。"
+
+  @staticmethod
+  def _remove(db, number, message_id):
+    task = db.execute("SELECT id FROM todo WHERE record_id=?", (number,)).fetchone()
+    if task:
+      args = (task["id"],)
+      db.execute("DELETE FROM delivery_item WHERE ticket IN (SELECT id FROM delivery WHERE task=?)", args)
+      db.execute("DELETE FROM delivery WHERE task=?", args)
+      db.execute("DELETE FROM occurrence WHERE task=?", args)
+      db.execute("DELETE FROM todo WHERE id=?", args)
+    db.execute("INSERT INTO file_cleanup SELECT id FROM attachment WHERE record_id=?", (number,))
+    db.execute("DELETE FROM attachment WHERE record_id=?", (number,))
+    db.execute("INSERT INTO deleted_source VALUES (?)", (message_id,))
+    db.execute("DELETE FROM record WHERE id=?", (number,))

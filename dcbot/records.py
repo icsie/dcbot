@@ -19,13 +19,13 @@ class Records:
     self.lock = asyncio.Lock()
 
   @contextmanager
-  def _session(self, source):
+  def _session(self, source, *, write=False):
     route = self.router.resolve(source)
     if route is None:
       raise StorageError("來源未授權。")
     with closing(open_database(self.root / "dcbot.sqlite3")) as db, db:
       db.row_factory = sqlite3.Row
-      db.execute("BEGIN")
+      db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
       space = db.execute(
         "SELECT id FROM space WHERE id=1 AND owner_id=? AND guild_id=?",
         (str(source.user_id), str(source.guild_id)),
@@ -35,9 +35,11 @@ class Records:
       yield db, route
 
   def _register(self, source, message_id, created, content, files):
-    with self._session(source) as (db, route):
+    with self._session(source, write=True) as (db, route):
       if route.purpose not in (Purpose.RECORD, Purpose.DISCUSSION):
         raise StorageError("此頻道不收存記錄。")
+      if db.execute("SELECT 1 FROM deleted_source WHERE message_id=?", (str(message_id),)).fetchone():
+        return None, []
       result = db.execute("""
         INSERT INTO record(space_id, author_id, channel_id, message_id, created_utc,
                            kind, category, content)

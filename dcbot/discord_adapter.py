@@ -1,10 +1,12 @@
 """Discord 事件入口與本機收存狀態。"""
 
 import asyncio
+from datetime import datetime
 import aiohttp
 import discord
 from discord.ext import tasks
 from .todos import Todos
+from .changes import Changes
 
 from .config import Settings
 from .routing import Purpose, Router, Source
@@ -74,6 +76,10 @@ class RecordClient(discord.Client):
     self.router = Router(settings.owner_id, settings.guild_id, settings.channels)
     self.records = Records(settings.data_dir, self.router)
     self.search = Search(self.records)
+    self.changes = Changes(self.records)
+    self.admin_source = Source(settings.owner_id, settings.guild_id,
+                               settings.channels["admin"], False, False)
+    self.delivery_lock = asyncio.Lock()
     self.write_lock = asyncio.Lock()
     self.todos = Todos(settings)
     self.reminder_source = Source(settings.owner_id, settings.guild_id,
@@ -98,7 +104,8 @@ class RecordClient(discord.Client):
     if not self.is_ready():
       return
     try:
-      await self.dispatch_due()
+      async with self.delivery_lock:
+        await self.dispatch_due()
     except Exception as error:
       print(f"提醒掃描失敗（{type(error).__name__}），下次重新檢查。")
 
@@ -132,6 +139,62 @@ class RecordClient(discord.Client):
 
   async def on_ready(self):
     print("Discord 已連線，等待指定頻道的訊息。")
+    async with self.records.lock:
+      if await asyncio.to_thread(self.changes.cleanup, self.admin_source):
+        print("仍有附件未清理，請在管理頻道輸入「重試清理」。")
+
+  def event_source(self, event):
+    source = Source(self.router.owner_id, event.guild_id, event.channel_id, False, False)
+    return source if self.router.resolve(source) else None
+
+  async def on_raw_message_edit(self, event):
+    source = self.event_source(event)
+    data = event.data
+    if not source or "content" not in data or not data.get("edited_timestamp"):
+      return
+    author = data.get("author", {})
+    if (author.get("bot") or data.get("webhook_id") or
+        str(author.get("id", source.user_id)) != str(source.user_id)):
+      return
+    async with self.records.lock:
+      await asyncio.to_thread(self.changes.edit, source, event.message_id,
+                              data["content"], datetime.fromisoformat(data["edited_timestamp"]))
+
+  async def on_raw_message_delete(self, event):
+    await self.mark_missing(event, [event.message_id])
+
+  async def on_raw_bulk_message_delete(self, event):
+    await self.mark_missing(event, event.message_ids)
+
+  async def mark_missing(self, event, ids):
+    source = self.event_source(event)
+    if not source:
+      return
+    async with self.records.lock:
+      pending = await asyncio.to_thread(self.changes.missing, source, ids)
+    if not pending:
+      return
+    channel = self.get_channel(self.admin_source.channel_id)
+    if (not self.user or not private_channel(channel, self.admin_source, self.user.id)
+        or channel.guild.id != source.guild_id):
+      print("刪除要求已保留，請檢查管理頻道權限。")
+      return
+    numbers = "、".join(f"#{n}" for n in pending)
+    await self.reply_private(channel, self.admin_source,
+      f"Discord 原訊息已刪除，地端記錄 {numbers} 仍保留。請先在查詢頻道用「原文 編號」核對。"
+      "在此輸入「保留 編號」或「確認刪除 編號」。確認後會清除附件、標籤、待辦與歷史。")
+
+  async def manage_records(self, source, text):
+    async with self.records.lock, self.delivery_lock:
+      if text == "重試清理":
+        remaining = await asyncio.to_thread(self.changes.cleanup, source)
+        return f"待清理附件剩餘 {remaining} 個。"
+      answer = await asyncio.to_thread(self.changes.manage, source, text)
+      if text.startswith("確認刪除"):
+        remaining = await asyncio.to_thread(self.changes.cleanup, source)
+        if remaining:
+          answer += f"尚有 {remaining} 個附件未清理，請輸入「重試清理」。"
+      return answer
 
   async def on_message(self, message: discord.Message):
     source = Source(
@@ -146,6 +209,11 @@ class RecordClient(discord.Client):
       return
     print(f"已收到本人訊息：#{route.name} → {route.purpose.value}")
     private = self.user and private_channel(message.channel, source, self.user.id)
+    if route.purpose == Purpose.ADMIN:
+      if private:
+        answer = await self.manage_records(source, message.content.strip())
+        await self.reply_private(message.channel, source, answer)
+      return
     if route.purpose in (Purpose.TODO, Purpose.REMINDER):
       if not private:
         print("待辦或提醒頻道權限不符，已停止處理。")
@@ -180,6 +248,8 @@ class RecordClient(discord.Client):
     number, failures = await self.records.save(
       source, message.id, message.created_at, message.content, message.attachments,
     )
+    if number is None:
+      return
     if failures:
       print(f"記錄 #{number} 已建檔，未存妥的附件序號：{failures}")
     else:

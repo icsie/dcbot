@@ -1,4 +1,4 @@
--- 在 SQLTools 連線到 dcbot.sqlite3 後，確認版本為 4。
+-- 在 SQLTools 連線到 dcbot.sqlite3 後，確認版本為 5。
 PRAGMA user_version;
 
 -- 顯示最近 10 筆的編號與附件狀態，不輸出私人原文。

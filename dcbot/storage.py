@@ -37,7 +37,7 @@ def _create_v1(db: sqlite3.Connection, owner: str, guild: str) -> None:
 
 
 def _backup(path: Path) -> None:
-  snapshot = path.with_name(f"before-v4-{uuid4().hex}.sqlite3")
+  snapshot = path.with_name(f"before-v5-{uuid4().hex}.sqlite3")
   with closing(open_database(path)) as source, closing(open_database(snapshot)) as copy:
     source.backup(copy)
     if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
@@ -88,7 +88,7 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
       version = db.execute("PRAGMA user_version").fetchone()[0]
       if version == 0:
         _create_v1(db, owner, guild)
-      elif version not in (1, 2, 3, 4):
+      elif version not in (1, 2, 3, 4, 5):
         raise StorageError("不支援此資料庫版本，請使用相容程式，勿重建原檔。")
       match = db.execute("""
         SELECT space.id FROM space JOIN owner ON owner.user_id = space.owner_id
@@ -96,7 +96,7 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
       """, (owner, guild)).fetchone()
       if match is None:
         raise StorageError("私人空間歸屬不符，請核對 owner_id、guild_id 與 data_dir。")
-      if version in (1, 2, 3):
+      if version in (1, 2, 3, 4):
         _backup(data_dir / "dcbot.sqlite3")
       if version < 2:
         _create_v2(db)
@@ -133,5 +133,12 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
         db.execute("CREATE TABLE todo_event (message TEXT PRIMARY KEY)")
         db.execute("CREATE TABLE delivery_item (ticket INTEGER REFERENCES delivery(id), item INTEGER REFERENCES occurrence(id), PRIMARY KEY(ticket,item))")
         db.execute("PRAGMA user_version = 4")
+      if version < 5:
+        db.execute("ALTER TABLE record ADD COLUMN edited_utc TEXT")
+        db.execute("""ALTER TABLE record ADD COLUMN source_state TEXT NOT NULL
+                      DEFAULT 'active' CHECK(source_state IN ('active','pending','kept'))""")
+        db.execute("CREATE TABLE deleted_source (message_id TEXT PRIMARY KEY)")
+        db.execute("CREATE TABLE file_cleanup (attachment_id INTEGER PRIMARY KEY)")
+        db.execute("PRAGMA user_version = 5")
   except (OSError, sqlite3.Error):
     raise StorageError("無法初始化 SQLite，請檢查資料目錄權限、檔案完整性與鎖定狀態。") from None
