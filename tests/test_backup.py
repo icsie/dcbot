@@ -15,7 +15,8 @@ from dcbot.health import Health
 from dcbot.records import Records
 from dcbot.routing import Router, Source
 from dcbot.search import Search
-from dcbot.storage import initialize_database
+from dcbot.storage import initialize_database, open_database
+from dcbot.rules import Condition, Event, Rule, add_rule, save_event, status
 from dcbot.todos import Todos
 
 
@@ -45,6 +46,27 @@ class BackupTests(unittest.IsolatedAsyncioTestCase):
   def backup(self):
     self.assertIn("成功", self.health.backup(True))
     return next(self.s.backup_dir.iterdir())
+
+  async def test_L02_v5_backup_can_still_restore(self):
+    with closing(open_database(self.s.data_dir / "dcbot.sqlite3")) as db, db:
+      db.execute("DROP TABLE life_event")
+      db.execute("DROP TABLE life_rule")
+      db.execute("PRAGMA user_version=5")
+    folder, counts = restore(self.s, self.backup(), self.parent)
+    self.assertNotIn("life_rule", counts)
+    initialize_database(folder, self.s.owner_id, self.s.guild_id)
+    with closing(readonly(folder / "dcbot.sqlite3")) as db:
+      self.assertEqual(status(db, "汽車", self.now.date()), {})
+
+  async def test_L02_restore_rules(self):
+    day = self.now.date()
+    with closing(open_database(self.s.data_dir / "dcbot.sqlite3")) as db, db:
+      add_rule(db, "汽車", "保養", day, Rule((Condition("delta", 5000, "里程"),)))
+      save_event(db, "汽車", Event(1, day, "保養", {"里程": 140000}))
+    folder, counts = restore(self.s, self.backup(), self.parent)
+    self.assertEqual((counts["life_rule"], counts["life_event"]), (1, 1))
+    with closing(readonly(folder / "dcbot.sqlite3")) as db:
+      self.assertEqual(status(db, "汽車", day)["保養"].progress[0].target, 145000)
 
   async def test_F02_restore(self):
     batch = self.backup()

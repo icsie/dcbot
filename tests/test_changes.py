@@ -104,13 +104,15 @@ class ChangeTests(unittest.IsolatedAsyncioTestCase):
     path = s.data_dir / "dcbot.sqlite3"
     # 僅在此測試的暫存資料庫還原 v4 結構。
     with closing(open_database(path)) as db, db:
+      db.execute("DROP TABLE life_event")
+      db.execute("DROP TABLE life_rule")
       db.execute("DROP TABLE deleted_source")
       db.execute("DROP TABLE file_cleanup")
       db.execute("ALTER TABLE record DROP COLUMN edited_utc")
       db.execute("ALTER TABLE record DROP COLUMN source_state")
       db.execute("PRAGMA user_version = 4")
     initialize_database(s.data_dir, s.owner_id, s.guild_id)
-    snapshot = next(s.data_dir.glob("before-v5-*"))
+    snapshot = next(s.data_dir.glob("before-v6-*"))
     with closing(open_database(snapshot)) as db:
       self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (4,))
     self.assertEqual(self.client.records.get(self.search, 1)[0]["source_state"], "active")

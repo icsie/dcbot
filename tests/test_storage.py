@@ -23,7 +23,7 @@ class StorageTests(unittest.TestCase):
     for _ in range(2):
       initialize_database(self.data, 2**64 - 1, 22)
     with closing(open_database(self.path)) as db:
-      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (5,))
+      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
       self.assertEqual(db.execute("SELECT * FROM owner").fetchall(), [(str(2**64 - 1),)])
       self.assertEqual(db.execute("SELECT * FROM space").fetchall(), [(1, str(2**64 - 1), "22")])
       with self.assertRaises(sqlite3.IntegrityError):
@@ -56,10 +56,10 @@ class StorageTests(unittest.TestCase):
       db.execute("CREATE TABLE unrelated (id INTEGER)")
       with self.assertRaisesRegex(StorageError, "未標記"):
         initialize_database(self.data, 11, 22)
-      db.execute("PRAGMA user_version = 6")
+      db.execute("PRAGMA user_version = 7")
       with self.assertRaisesRegex(StorageError, "不支援"):
         initialize_database(self.data, 11, 22)
-      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
+      self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
       self.assertEqual(db.execute("SELECT name FROM sqlite_schema").fetchall(), [("unrelated",)])
 
   def test_D03_cli_without_token(self):

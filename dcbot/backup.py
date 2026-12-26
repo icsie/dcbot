@@ -28,7 +28,8 @@ def inventory(path, settings):
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute(
         "PRAGMA foreign_key_check").fetchone():
       raise BackupError("資料庫完整性檢查失敗")
-    if db.execute("PRAGMA user_version").fetchone() != (5,):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (5, 6):
       raise BackupError("資料庫版本不符，請先執行 --init-db")
     if db.execute("SELECT owner_id,guild_id FROM space WHERE id=1").fetchone() != (
         str(settings.owner_id), str(settings.guild_id)):
@@ -40,7 +41,10 @@ def inventory(path, settings):
         raise BackupError(f"記錄 #{record} 附件 #{key} 尚未存妥")
       files.append(dict(id=key, record=record, size=size, sha256=checksum))
     counts = {}
-    for table in ("record", "record_tag", "todo", "occurrence", "delivery", "attachment"):
+    tables = ("record", "record_tag", "todo", "occurrence", "delivery", "attachment")
+    if version == 6:
+      tables += ("life_rule", "life_event")
+    for table in tables:
       counts[table] = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
   return {"database": digest(path), "counts": counts, "files": files}
 

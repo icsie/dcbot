@@ -78,5 +78,5 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
       _create_v2(db)
       db.execute("INSERT INTO record VALUES(1,1,'11','33','123','2026','RECORD',NULL,'舊記錄')")
     initialize_database(root, 11, 22)
-    self.assertTrue(list(root.glob("before-v5-*")))
+    self.assertTrue(list(root.glob("before-v6-*")))
     self.assertIn("舊記錄", Search(Records(root, self.records.router)).query(self.query, "原文 1"))

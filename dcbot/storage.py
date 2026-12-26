@@ -37,7 +37,7 @@ def _create_v1(db: sqlite3.Connection, owner: str, guild: str) -> None:
 
 
 def _backup(path: Path) -> None:
-  snapshot = path.with_name(f"before-v5-{uuid4().hex}.sqlite3")
+  snapshot = path.with_name(f"before-v6-{uuid4().hex}.sqlite3")
   with closing(open_database(path)) as source, closing(open_database(snapshot)) as copy:
     source.backup(copy)
     if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
@@ -88,7 +88,7 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
       version = db.execute("PRAGMA user_version").fetchone()[0]
       if version == 0:
         _create_v1(db, owner, guild)
-      elif version not in (1, 2, 3, 4, 5):
+      elif version not in (1, 2, 3, 4, 5, 6):
         raise StorageError("不支援此資料庫版本，請使用相容程式，勿重建原檔。")
       match = db.execute("""
         SELECT space.id FROM space JOIN owner ON owner.user_id = space.owner_id
@@ -96,7 +96,7 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
       """, (owner, guild)).fetchone()
       if match is None:
         raise StorageError("私人空間歸屬不符，請核對 owner_id、guild_id 與 data_dir。")
-      if version in (1, 2, 3, 4):
+      if version in (1, 2, 3, 4, 5):
         _backup(data_dir / "dcbot.sqlite3")
       if version < 2:
         _create_v2(db)
@@ -140,5 +140,24 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
         db.execute("CREATE TABLE deleted_source (message_id TEXT PRIMARY KEY)")
         db.execute("CREATE TABLE file_cleanup (attachment_id INTEGER PRIMARY KEY)")
         db.execute("PRAGMA user_version = 5")
+      if version < 6:
+        db.execute("""
+          CREATE TABLE life_rule (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subject TEXT NOT NULL, name TEXT NOT NULL,
+            starts TEXT NOT NULL, definition TEXT NOT NULL CHECK(json_valid(definition)),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+            UNIQUE(subject, name)
+          )
+        """)
+        db.execute("""
+          CREATE TABLE life_event (
+            record_id INTEGER PRIMARY KEY REFERENCES record(id) ON DELETE CASCADE,
+            subject TEXT NOT NULL, day TEXT NOT NULL, action TEXT NOT NULL,
+            readings TEXT NOT NULL CHECK(json_valid(readings))
+          )
+        """)
+        db.execute("CREATE INDEX life_history ON life_event(subject, day, record_id)")
+        db.execute("PRAGMA user_version = 6")
   except (OSError, sqlite3.Error):
     raise StorageError("無法初始化 SQLite，請檢查資料目錄權限、檔案完整性與鎖定狀態。") from None
