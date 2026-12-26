@@ -95,6 +95,18 @@ class TodoTests(unittest.TestCase):
       self.quiet()
     self.assertEqual(self.ask("完成記錄").count("本期進度"), 3)
 
+  def test_E06_monthly_mileage(self):
+    self.ask("詢問里程")
+    self.ask("每月 2027-01-15 08:00")
+    for month, progress in [(1, None), (2, "里程 140000")]:
+      self.at(f"2027-0{month}-15 08:00")
+      self.assertIn("詢問里程", self.send(month))
+      self.service.act(self.reminder, month, "OK", progress)
+      self.at(f"2027-0{month}-16 08:00")
+      self.quiet()
+    self.assertIn("2027-03-15", self.ask("清單"))
+    self.assertIn("里程 140000", self.ask("完成記錄"))
+
   def test_E07_binding_and_invalid(self):
     self.ask("甲")
     self.ask("乙")

@@ -82,7 +82,7 @@ class Records:
     return hashlib.sha256(data).hexdigest()
 
   def _finish(self, source, item, digest):
-    with self._session(source) as (db, _):
+    with self._session(source, write=True) as (db, _):
       db.execute("UPDATE attachment SET status=?, sha256=? WHERE id=? AND record_id=?",
                  ("saved" if digest else "failed", digest, item["id"], item["record_id"]))
 

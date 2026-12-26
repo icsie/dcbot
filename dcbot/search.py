@@ -75,7 +75,7 @@ class Search:
     return result
 
   def hint(self, source, number):
-    with self.records._session(source) as (db, route):
+    with self.records._session(source, write=True) as (db, route):
       if route.purpose not in (Purpose.RECORD, Purpose.DISCUSSION):
         raise StorageError("來源未授權。")
       changed = db.execute("""
@@ -92,7 +92,8 @@ class Search:
               f"在查詢頻道輸入「相關 {number}」或「標籤 {number} 詞一 詞二」。")
 
   def query(self, source, text):
-    with self.records._session(source) as (db, route):
+    editing = text.lstrip().startswith(("標籤", "分類"))
+    with self.records._session(source, write=editing) as (db, route):
       if route.purpose != Purpose.SEARCH:
         raise StorageError("請從查詢頻道操作。")
       text = text.strip()

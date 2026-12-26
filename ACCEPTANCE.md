@@ -1,0 +1,60 @@
+# dcbot 第一版驗收紀錄
+
+2026-12-26，Windows、Python 3.14.3、SQLite 結構 v5。新建虛擬環境後由 requirements.txt 安裝，pip check 無相依衝突。完整離線測試 58 項通過，涵蓋 SRS 第 6 節的 26 個案例。以下結果限於合成資料與模擬事件。
+
+## 重跑驗收
+
+從專案根目錄執行，不需要真實設定或 Token。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p test_acceptance.py -v
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
+```
+
+整合測試使用隔離資料夾、假時鐘和模擬 Discord 頻道。收存後重送相同事件，查閱跨頻道結果，設定待辦，重建用戶端後按明天及 OK，再備份還原。模擬十年後檢查附件、完成紀錄及待發狀態。此流程封鎖並檢查 socket 連線。程式未接入付費 AI，僅允許設定的本人與單一伺服器。
+
+## 需求追溯
+
+測試檔皆位於 [tests](tests/)。相同方法可核對多個驗收條件。
+
+| 案例 | 測試檔 | 測試方法 | 離線結果 |
+| --- | --- | --- | --- |
+| A01 | test_acceptance.py | test_A01_B01_D03_E05_F01_H01_roundtrip | 通過，里程原文不觸發排程 |
+| B01 | test_acceptance.py | test_A01_B01_D03_E05_F01_H01_roundtrip | 通過，未分類與生活記錄均可查回 |
+| C01 | test_acceptance.py | test_C01_C02_C03_media | 通過，無文字圖片可依編號從儲存服務取回並查日期 |
+| C02 | test_acceptance.py | test_C01_C02_C03_media | 通過，保留文字、檔名及順序 |
+| C03 | test_records.py | test_C01_C02_C03_retry | 通過，部分失敗後只補存缺檔 |
+| D01 | test_search.py | test_D01_edit_and_skip | 通過，改標籤保留原文 |
+| D02 | test_search.py | test_D02_distinct_and_cross_channel | 通過，排除自身及重複計數 |
+| D03 | test_acceptance.py | test_A01_B01_D03_E05_F01_H01_roundtrip | 通過，無 AI 金鑰或外部連線 |
+| E01 | test_todos.py | test_E01_E02_E03_daily | 通過，三天後上午八點 |
+| E02 | test_todos.py | test_E01_E02_E03_daily | 通過，每天一次且待辦唯一 |
+| E03 | test_todos.py | test_E01_E02_E03_daily | 通過，完成後停止重送 |
+| E04 | test_todos.py | test_E04_custom | 通過，自訂日期時間及恢復催辦 |
+| E05 | test_todos.py | test_E05_duplicate_and_week | 通過，舊操作失效 |
+| E06 | test_todos.py | test_E06_monthly_mileage | 通過，每月 15 日追蹤，保留進度 |
+| E07 | test_todos.py | test_E07_binding_and_invalid | 通過，歧義或無效輸入不改期 |
+| E08 | test_todos.py | test_E08_catch_up | 通過，跨期合併及重啟不重送 |
+| F01 | test_acceptance.py | test_A01_B01_D03_E05_F01_H01_roundtrip | 通過，模擬十年後仍可取回 |
+| F02 | test_backup.py | test_F02_restore | 通過，隔離復原後核對內容與檔案 |
+| F03 | test_backup.py | test_F03_missing_and_corrupt | 通過，缺漏及損壞可定位 |
+| F04 | test_backup.py | test_F04_restored_schedule | 通過，完成及延後狀態保留 |
+| F05 | test_backup.py | test_F05_H05_failure_and_retry | 通過，寫入失敗保留前批 |
+| H01 | test_routing.py、test_acceptance.py | test_H01_reject_untrusted_sources_on_every_route、test_A01_B01_D03_E05_F01_H01_roundtrip | 通過，11 個入口、重送及拒絕他人操作 |
+| H02 | test_search.py | test_H02_literal_and_pages | 通過，特殊字元、零筆與分頁 |
+| H03 | test_changes.py | test_H03_edit_and_stale_event | 通過，同筆更新並忽略過時事件 |
+| H04 | test_changes.py | test_H04_ignore_restart_keep、test_H04_confirm_retry_and_replay | 通過，忽略、保留及確認刪除 |
+| H05 | test_backup.py | test_H05_private_notification、test_F05_H05_failure_and_retry | 通過，私人通知及事件查詢不含原文或 Token |
+
+## 私人伺服器實機清單
+
+先前已由使用者確認 Gateway 連線成功。本次未取得可用於發送與刪除測試訊息的指定測試環境，未對正式頻道操作。以下項目仍待實測。請在獨立測試目錄使用新的資料與備份路徑，避免載入正式排程。
+
+- [ ] 依 [README](README.md) 確認 11 個頻道 ID、私人覆寫與 Bot 權限。逐一發送合成訊息，確認未授權帳號與私訊不會取得資料或筆數。
+- [ ] 在 inbox 上傳圖片、同名多檔與短影音。比對原檔與本機檔案大小及檢查值。Discord 查詢目前顯示原文與檔名，取回檔案內容需使用本機儲存服務。
+- [ ] 跨頻道查詢、修改標籤、檢查相關筆數。編輯後確認搜尋同步，再用兩筆測試資料分別驗證保留及刪除。
+- [ ] 安排幾分鐘後的提醒。收到通知後停止再重啟，按舊通知的明天按鈕，驗證再次點擊不會重複延後。另測自訂、下週、OK 及進度回覆。
+- [ ] 停機跨過到期時間，再啟動兩次。確認只補送一次，並核對管理頻道的狀態與事件。
+- [ ] 手動及排程備份各一次。停止 Bot 後演練隔離還原，核對資料與附件，確認沒有發出通知。
+
+只記錄測試結果和失敗原因。不要將 Token、真實 ID、私人原文或還原副本提交至 Git。正式通知與常駐部署另行安排。

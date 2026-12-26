@@ -1,12 +1,14 @@
 # dcbot｜Discord 個人記錄助理
 
-dcbot 是一個規劃給本人使用的 Discord 機器人。第一版預計在本機保存訊息原文與附件，支援關鍵字搜尋、待辦提醒及每日完整備份。
+dcbot 是供本人使用的 Discord 機器人，在本機保存訊息原文與附件，支援關鍵字搜尋、待辦提醒及每日完整備份。
 
 例如，記下「今天換了輪胎」後，可以搜尋「輪胎」找回原文。若想每月追蹤里程，需要另外設定週期提醒。
 
 ## 開發狀態
 
-T06 已完成備份、隔離還原與管理的離線測試。Discord 已實機連線，訊息及互動流程仍待實測。下一步是 T07 整合與交付。第一版不呼叫外部 AI。
+T07 離線整合驗收已通過。已確認 Discord 連線成功，實際頻道權限、訊息收存與互動流程仍待核對。請參閱[驗收紀錄與私人伺服器清單](ACCEPTANCE.md)。第一版不呼叫外部 AI。
+
+首次使用請依序建立 Windows 環境、確認離線啟動、設定私人測試伺服器與頻道、初始化 SQLite，最後才執行 `--connect`。已連線的 Bot 會發出訊息並補送到期提醒。請勿同時執行多個實例。
 
 ## Windows 開發環境
 
@@ -108,7 +110,14 @@ notepad .\config.toml
 
 ### 驗證原文與附件
 
-連線後在私人測試頻道 `#生活` 傳送「輪胎測試」與兩個小檔案，再到 `#查詢` 輸入相同文字。只有第一則會建檔。用 SQLTools 執行 [sql/records.sql](sql/records.sql)，預期新增一筆生活記錄，files 和 saved 都是 2。
+連線後在私人測試頻道 `#生活` 傳送「輪胎測試」與兩個小檔案，再到 `#查詢` 輸入相同文字。只有第一則會建檔。用 SQLTools 在 `data/dcbot.sqlite3` 執行下列查詢，預期新增一筆生活記錄，files 和 saved 都是 2。
+
+```sql
+SELECT r.id, r.category, COUNT(a.id) AS files,
+       COUNT(CASE WHEN a.status = 'saved' THEN 1 END) AS saved
+FROM record AS r LEFT JOIN attachment AS a ON a.record_id = r.id
+GROUP BY r.id ORDER BY r.id DESC LIMIT 10;
+```
 
 [Records.get()](dcbot/records.py) 以本人查詢頻道來源和記錄編號取回原文及附件清單，`read_file()` 再依從 1 開始的序號取回並檢核檔案。Discord 可查閱原文與檔名，附件內容仍需從 Python 服務取回。檔案存於 `data_dir/attachments/<附件資料表主鍵>`。若下載失敗，終端機列出失敗序號。同一來源事件再次送達時只補存未完成的附件。重啟不會主動向 Discord 補抓，重新發一則訊息會產生新的來源 ID。
 
@@ -220,7 +229,7 @@ python -X utf8 -m dcbot --restore-test (Join-Path .\backups $batch)
 ### 私人測試伺服器操作
 
 1. 在 [Discord Developer Portal](https://discord.com/developers/applications) 建立或選取測試用應用程式。在 Bot 頁面的 Privileged Gateway Intents 啟用 Message Content Intent。
-2. 在 Installation 啟用 Guild Install。私人 Bot 的 Install Link 選 None，再到 OAuth2 URL Generator 勾選 `bot` 和 View Channels。若要自動建立頻道，一併勾選 Manage Channels。使用應用程式擁有者帳號開啟產生的連結，將 Bot 加入私人測試伺服器。
+2. 在 Installation 啟用 Guild Install。私人 Bot 的 Install Link 選 None，再到 OAuth2 URL Generator 勾選 `bot`、View Channels、Send Messages 和 Read Message History。若要自動建立頻道，一併勾選 Manage Channels。使用應用程式擁有者帳號開啟產生的連結，將 Bot 加入私人測試伺服器。
 3. 在 Discord 使用者設定 → 進階啟用開發者模式。右鍵點伺服器圖示複製伺服器 ID，右鍵點自己的頭像複製使用者 ID。
 4. 若要自動建立頻道，暫時授予 Bot「管理頻道」及「檢視頻道」，不需要管理員權限。若已手動建立頻道，請在本機 `config.toml` 填妥所有 ID 並略過初始化。
 
@@ -299,7 +308,7 @@ try {
 
 ## 完整學習與開發路線
 
-T00 是專案準備階段。為了逐步練習，將[開發任務](docs/Tasks.md)中的 T01 拆成六個小階段。每階段完成後勾選進度，並用一句話記下成果與驗證方式。
+T00 是專案準備階段。為了逐步練習，將 T01 拆成六個小階段。勾選代表已完成程式與離線測試。
 
 | 完成 | 階段 | 實作內容 | 學習重點 |
 | :---: | --- | --- | --- |
@@ -318,7 +327,7 @@ T00 是專案準備階段。為了逐步練習，將[開發任務](docs/Tasks.md
 | ✓ | T04 | 建立待辦與週期提醒 | 排程、狀態管理、重啟補送 |
 | ✓ | T05 | 同步編輯與確認刪除 | 事件同步、確認機制 |
 | ✓ | T06 | 備份、隔離還原與管理 | 資料完整性、例外處理 |
-| | T07 | 整合與驗收 | 整合測試、部署準備 |
+| ✓ | T07 | 整合與離線驗收 | 乾淨安裝、端到端測試、實機清單 |
 
 ### 階段紀錄
 
@@ -343,10 +352,16 @@ T00 是專案準備階段。為了逐步練習，將[開發任務](docs/Tasks.md
 
 - **T06** 以隔離資料驗證完整還原、附件缺漏、待辦狀態、寫入失敗、補做及私人管理通知（F02–F05、H05）。
 
+- **T07** 新環境安裝及 58 項離線測試通過，包含收存、搜尋、延後、重啟、完成、備份與隔離還原。
+
+## Windows 關閉與重啟
+
+在 Bot 所在的 PowerShell 按 Ctrl+C，等到命令提示字元返回。若正在備份，請先等待批次完成。重啟前確認沒有其他執行個體，依上方「日後重新連線」重新輸入 Token 並啟動。查看管理頻道的 `狀態` 和 `事件`，核對補送與未確定的通知。離線演練時保持 Bot 停止，只使用 `--backup`、`--restore-test` 或離線測試指令。
+
 ## 本機資料
 
 Token 由環境變數提供。專案根目錄的 `.env`、`config.toml`、`data/`、`attachments/`、`logs/` 與 `backups/` 已列入 Git 排除清單。設定範例只能使用假資料。
 
 ## 開發文件
 
-從[需求與驗收案例](docs/Requirements.md)了解功能範圍，再依[開發任務](docs/Tasks.md)逐階段實作。技術選擇參考[架構提案](docs/Architecture.md)，開發與測試遵循[協作規範](docs/AGENTS.md)。
+可從[驗收紀錄](ACCEPTANCE.md)查找各案例的測試方法與實機步驟。原始需求、開發任務、架構提案與協作規範位於本機 `docs/`，依目前 Git 排除設定不隨儲存庫發布。
