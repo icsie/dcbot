@@ -88,8 +88,10 @@ class CommandTests(unittest.TestCase):
     with (
       patch("sys.argv", ["dcbot", "--connect"]),
       patch("dcbot.app.load_settings", return_value=settings) as load,
+      patch("dcbot.app.initialize_database") as initialize,
       patch.object(RecordClient, "start") as start,
     ):
       main()
-      load.assert_called_once_with(Path("config.toml"))
+      load.assert_called_once_with(Path("config.toml"), require_token=True)
+      initialize.assert_called_once_with(settings.data_dir, settings.owner_id, settings.guild_id)
       start.assert_awaited_once_with(settings.token)
