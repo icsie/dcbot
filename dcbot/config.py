@@ -8,10 +8,7 @@ import tomllib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-CHANNELS = {
-  "inbox", "work", "life", "study", "ideas", "favorites",
-  "todos", "reminders", "search", "ai", "admin",
-}
+from .routing import ROUTES
 
 
 class ConfigError(ValueError):
@@ -57,7 +54,7 @@ def load_settings(path: Path) -> Settings:
   owner = read_id(config, "owner_id")
   guild = read_id(config, "guild_id")
   channels = config.get("channels")
-  if not isinstance(channels, dict) or channels.keys() != CHANNELS:
+  if not isinstance(channels, dict) or channels.keys() != ROUTES.keys():
     raise ConfigError("請依範例設定 [channels] 的 11 個頻道。")
   ids = [read_id(channels, key) for key in channels]
   if len(set(ids)) != len(ids):

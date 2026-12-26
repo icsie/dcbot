@@ -10,13 +10,10 @@ import aiohttp
 import discord
 
 from .config import ConfigError, read_id
+from .routing import ROUTES
 
 
-NAMES = {
-  "inbox": "inbox", "work": "工作", "life": "生活", "study": "學習",
-  "ideas": "想法", "favorites": "收藏", "todos": "待辦", "reminders": "提醒",
-  "search": "查詢", "ai": "ai討論", "admin": "管理",
-}
+NAMES = {key: route.name for key, route in ROUTES.items()}
 
 
 def ask_id(label):

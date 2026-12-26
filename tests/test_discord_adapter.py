@@ -40,7 +40,15 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
     await self.client.on_ready()
     await self.client.on_message(self.message)
     self.assertIn("已連線", self.output.getvalue())
-    self.assertIn("已收到本人訊息", self.output.getvalue())
+    self.assertIn("已收到本人訊息：#inbox → 一般記錄", self.output.getvalue())
+    self.assertNotIn(self.message.content, self.output.getvalue())
+    self.message.channel.send.assert_not_called()
+
+  async def test_H01_D03_renamed_discussion_channel(self):
+    self.message.channel.id = self.settings.channels["ai"]
+    self.message.channel.name = "工作"
+    await self.client.on_message(self.message)
+    self.assertIn("#ai討論 → 討論記錄（AI 未啟用）", self.output.getvalue())
     self.assertNotIn(self.message.content, self.output.getvalue())
     self.message.channel.send.assert_not_called()
 
