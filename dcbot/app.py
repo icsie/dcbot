@@ -27,7 +27,7 @@ def main() -> None:
         initialize_database(settings.data_dir, settings.owner_id, settings.guild_id)
       except StorageError as error:
         raise SystemExit(f"資料庫錯誤：{error}") from None
-      print("SQLite v1 私人空間已就緒。")
+      print("SQLite v4 私人空間已就緒。")
     if args.connect:
       from .discord_adapter import connect
 

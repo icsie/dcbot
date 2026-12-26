@@ -5,7 +5,11 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from datetime import UTC, datetime
+from tempfile import TemporaryDirectory
+from dataclasses import replace
+from dcbot.storage import initialize_database
+from unittest.mock import AsyncMock, Mock, patch
 
 import discord
 
@@ -22,7 +26,9 @@ def example_settings():
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
   async def asyncSetUp(self):
-    self.settings = example_settings()
+    root = Path(self.enterContext(TemporaryDirectory()))
+    self.settings = replace(example_settings(), data_dir=root)
+    initialize_database(root, self.settings.owner_id, self.settings.guild_id)
     self.client = await self.enterAsyncContext(RecordClient(self.settings))
     self.output = self.enterContext(redirect_stdout(StringIO()))
     self.message = SimpleNamespace(
@@ -30,6 +36,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
       channel=SimpleNamespace(id=self.settings.channels["inbox"], send=AsyncMock()),
       author=SimpleNamespace(id=self.settings.owner_id, bot=False),
       webhook_id=None,
+      id=555, created_at=datetime.now(UTC), attachments=[],
       content="私人測試內容",
     )
 
@@ -80,6 +87,34 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
       start.side_effect = None
       await connect(self.settings)
       start.assert_awaited_with(self.settings.token)
+
+  async def test_E01_E08_fake_reminder_channel(self):
+    s = self.settings
+    self.client._connection.user = Mock(id=998)
+    channel = Mock(spec=discord.TextChannel)
+    channel.guild = self.message.guild
+    channel.send = AsyncMock(return_value=Mock(id=999))
+    channel.overwrites = {Mock(id=i): discord.PermissionOverwrite(view_channel=i != s.guild_id)
+                          for i in (s.guild_id, s.owner_id, 998)}
+    channel.id = s.channels["todos"]
+    self.message.channel = channel
+    self.message.reference = None
+    await self.client.on_message(self.message)
+    self.message.id += 1
+    self.message.content = "1"
+    await self.client.on_message(self.message)
+    channel.id = s.channels["reminders"]
+    channel.send.reset_mock()
+    now = self.client.todos.clock()
+    from datetime import timedelta
+    self.client.todos.clock = lambda: now + timedelta(days=2)
+    with patch.object(self.client, "get_channel", return_value=channel):
+      await self.client.dispatch_due()
+      await self.client.dispatch_due()
+    channel.send.assert_awaited_once()
+    view = channel.send.await_args.kwargs["view"]
+    self.assertTrue(view.is_persistent())
+    self.assertEqual([item.label for item in view.children], ["OK", "明天", "下週", "自訂"])
 
 
 class CommandTests(unittest.TestCase):

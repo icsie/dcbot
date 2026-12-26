@@ -1,10 +1,67 @@
-"""Discord 事件入口。此階段僅在本機顯示連線與收訊狀態。"""
+"""Discord 事件入口與本機收存狀態。"""
 
+import asyncio
 import aiohttp
 import discord
+from discord.ext import tasks
+from .todos import Todos
 
 from .config import Settings
-from .routing import Router, Source
+from .routing import Purpose, Router, Source
+from .records import Records
+from .search import Search
+
+
+def private_channel(channel, source, bot_id):
+  if not isinstance(channel, discord.TextChannel):
+    return False
+  rules = {target.id: rule.view_channel for target, rule in channel.overwrites.items()}
+  return (rules.get(source.guild_id) is False and rules.get(source.user_id) is True
+          and all(key in (source.user_id, bot_id) for key, allow in rules.items() if allow))
+
+
+async def handle_action(interaction, message_id, action):
+  client = interaction.client
+  if not client.authorized_reminder(interaction):
+    await interaction.response.send_message("無法操作此提醒。", ephemeral=True)
+    return
+  result = await asyncio.to_thread(client.todos.act, client.reminder_source, message_id, action)
+  await interaction.response.send_message(result, ephemeral=True)
+
+
+class DelayModal(discord.ui.Modal, title="自訂延後"):
+  value = discord.ui.TextInput(label="天數或 YYYY-MM-DD HH:MM", max_length=16)
+
+  def __init__(self, message_id):
+    super().__init__()
+    self.message_id = message_id
+
+  async def on_submit(self, interaction):
+    await handle_action(interaction, self.message_id, self.value.value.strip())
+
+
+class ReminderView(discord.ui.View):
+  def __init__(self):
+    super().__init__(timeout=None)
+
+  @discord.ui.button(label="OK", custom_id="todo:done", style=discord.ButtonStyle.success)
+  async def done(self, interaction, button):
+    await handle_action(interaction, interaction.message.id, "OK")
+
+  @discord.ui.button(label="明天", custom_id="todo:tomorrow")
+  async def tomorrow(self, interaction, button):
+    await handle_action(interaction, interaction.message.id, "1")
+
+  @discord.ui.button(label="下週", custom_id="todo:week")
+  async def week(self, interaction, button):
+    await handle_action(interaction, interaction.message.id, "7")
+
+  @discord.ui.button(label="自訂", custom_id="todo:custom")
+  async def custom(self, interaction, button):
+    if interaction.client.authorized_reminder(interaction):
+      await interaction.response.send_modal(DelayModal(interaction.message.id))
+    else:
+      await interaction.response.send_message("無法操作此提醒。", ephemeral=True)
 
 
 class RecordClient(discord.Client):
@@ -15,6 +72,63 @@ class RecordClient(discord.Client):
     intents.message_content = True
     super().__init__(intents=intents, max_messages=None)
     self.router = Router(settings.owner_id, settings.guild_id, settings.channels)
+    self.records = Records(settings.data_dir, self.router)
+    self.search = Search(self.records)
+    self.write_lock = asyncio.Lock()
+    self.todos = Todos(settings)
+    self.reminder_source = Source(settings.owner_id, settings.guild_id,
+                                  settings.channels["reminders"], False, False)
+
+  def authorized_reminder(self, interaction):
+    source = self.reminder_source
+    return (interaction.user.id == source.user_id and interaction.guild_id == source.guild_id
+            and interaction.channel_id == source.channel_id and not interaction.user.bot
+            and private_channel(interaction.channel, source, self.user.id))
+
+  async def setup_hook(self):
+    self.add_view(ReminderView())
+    self.scan.start()
+
+  async def close(self):
+    self.scan.stop()
+    await super().close()
+
+  @tasks.loop(seconds=30)
+  async def scan(self):
+    if not self.is_ready():
+      return
+    try:
+      await self.dispatch_due()
+    except Exception as error:
+      print(f"提醒掃描失敗（{type(error).__name__}），下次重新檢查。")
+
+  async def dispatch_due(self):
+    source = self.reminder_source
+    channel = self.get_channel(source.channel_id)
+    if not private_channel(channel, source, self.user.id) or channel.guild.id != source.guild_id:
+      print("提醒頻道不可用或權限不符，已暫停發送。")
+      return
+    while private_channel(channel, source, self.user.id):
+      job = await asyncio.to_thread(self.todos.claim, source)
+      if not job:
+        break
+      ticket, text = job
+      try:
+        sent = await channel.send(text, view=ReminderView(), suppress_embeds=True,
+                                  allowed_mentions=discord.AllowedMentions.none())
+      except Exception as error:
+        code = "forbidden" if isinstance(error, discord.Forbidden) else type(error).__name__
+        await asyncio.to_thread(self.todos.settle, source, ticket, None, code)
+        print(f"通知 #{ticket} 派送異常（{code}），請核對 delivery。")
+      else:
+        await asyncio.to_thread(self.todos.settle, source, ticket, sent.id)
+
+  async def reply_private(self, channel, source, text):
+    for start in range(0, len(text), 900):
+      if not private_channel(channel, source, self.user.id):
+        return
+      await channel.send(text[start:start+900], allowed_mentions=discord.AllowedMentions.none(),
+                         suppress_embeds=True)
 
   async def on_ready(self):
     print("Discord 已連線，等待指定頻道的訊息。")
@@ -31,6 +145,52 @@ class RecordClient(discord.Client):
     if route is None:
       return
     print(f"已收到本人訊息：#{route.name} → {route.purpose.value}")
+    private = self.user and private_channel(message.channel, source, self.user.id)
+    if route.purpose in (Purpose.TODO, Purpose.REMINDER):
+      if not private:
+        print("待辦或提醒頻道權限不符，已停止處理。")
+        return
+      ref = message.reference.message_id if message.reference else None
+      if route.purpose == Purpose.REMINDER:
+        if ref and message.content.strip():
+          answer = await asyncio.to_thread(self.todos.act, source, ref, "OK", message.content)
+          await self.reply_private(message.channel, source, answer)
+        return
+      answer, task = await asyncio.to_thread(
+        self.todos.command, source, message.id, message.content, ref,
+      )
+      if task and private_channel(message.channel, source, self.user.id):
+        prompt = await message.channel.send(answer, allowed_mentions=discord.AllowedMentions.none())
+        await asyncio.to_thread(self.todos.bind, source, task, prompt.id)
+      elif answer:
+        await self.reply_private(message.channel, source, answer)
+      return
+    if route.purpose == Purpose.SEARCH:
+      if not private:
+        print("查詢頻道未通過私人權限檢查，已停止查詢。")
+        return
+      async with self.write_lock:
+        answer = await asyncio.to_thread(self.search.query, source, message.content)
+      await self.reply_private(message.channel, source, answer)
+      return
+    if route.purpose not in (Purpose.RECORD, Purpose.DISCUSSION):
+      return
+    if not message.content and not message.attachments:
+      return
+    number, failures = await self.records.save(
+      source, message.id, message.created_at, message.content, message.attachments,
+    )
+    if failures:
+      print(f"記錄 #{number} 已建檔，未存妥的附件序號：{failures}")
+    else:
+      print(f"記錄 #{number} 已存妥。")
+    if private:
+      async with self.write_lock:
+        hint = await asyncio.to_thread(self.search.hint, source, number)
+      if failures:
+        hint = f"附件未存妥：{failures}。" + (hint or "")
+      if hint:
+        await self.reply_private(message.channel, source, hint)
 
   async def on_error(self, event_method, *args, **kwargs):
     print("Discord 事件處理失敗，請檢查本機設定與連線。")
