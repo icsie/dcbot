@@ -3,10 +3,13 @@
 
 import argparse
 import asyncio
+import sqlite3
 from pathlib import Path
 
 from .config import ConfigError, load_settings
 from .storage import StorageError, initialize_database
+from .backup import BackupError, restore
+from .health import Health
 
 
 def main() -> None:
@@ -16,7 +19,25 @@ def main() -> None:
                      type=Path, metavar="FILE", help="離線檢查設定，預設讀取 config.toml")
   modes.add_argument("--connect", action="store_true", help="讀取 config.toml 並連線 Discord")
   modes.add_argument("--init-db", action="store_true", help="離線建立或檢查私人資料庫")
+  modes.add_argument("--backup", action="store_true", help="離線建立完整備份")
+  modes.add_argument("--restore-test", type=Path, metavar="BATCH", help="隔離還原指定備份批次")
   args = parser.parse_args()
+  if args.backup or args.restore_test:
+    try:
+      settings = load_settings(Path("config.toml"), require_token=False)
+      if args.backup:
+        result = Health(settings).backup()
+        if "備份失敗" in result:
+          raise SystemExit(result)
+        print(result)
+      else:
+        folder, counts = restore(settings, args.restore_test, Path("restore-tests"))
+        print(f"隔離還原成功 {folder}\n{counts}")
+    except (ConfigError, BackupError) as error:
+      raise SystemExit(str(error)) from None
+    except (OSError, sqlite3.Error) as error:
+      raise SystemExit(f"操作失敗（{type(error).__name__}），請核對路徑、權限與空間。") from None
+    return
   if args.connect or args.init_db or args.check_config is not None:
     try:
       settings = load_settings(args.check_config or Path("config.toml"), require_token=not args.init_db)

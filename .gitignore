@@ -16,6 +16,7 @@
 /attachments/
 /logs/
 /backups/
+/restore-tests/
 *.log
 *.log.*
 *.sqlite

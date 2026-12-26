@@ -7,6 +7,7 @@ import discord
 from discord.ext import tasks
 from .todos import Todos
 from .changes import Changes
+from .health import Health
 
 from .config import Settings
 from .routing import Purpose, Router, Source
@@ -77,6 +78,9 @@ class RecordClient(discord.Client):
     self.records = Records(settings.data_dir, self.router)
     self.search = Search(self.records)
     self.changes = Changes(self.records)
+    self.health = Health(settings)
+    self.reminder_unavailable = False
+    self.backup_lock = asyncio.Lock()
     self.admin_source = Source(settings.owner_id, settings.guild_id,
                                settings.channels["admin"], False, False)
     self.delivery_lock = asyncio.Lock()
@@ -94,27 +98,50 @@ class RecordClient(discord.Client):
   async def setup_hook(self):
     self.add_view(ReminderView())
     self.scan.start()
+    self.daily.start()
 
   async def close(self):
     self.scan.stop()
+    self.daily.stop()
     await super().close()
+
+  async def backup(self, automatic=False):
+    async with self.backup_lock, self.records.lock:
+      return await asyncio.to_thread(self.health.backup, automatic)
+
+  @tasks.loop(minutes=1)
+  async def daily(self):
+    if not self.is_ready():
+      return
+    try:
+      result = await self.backup(True)
+      if result and "備份失敗" in result:
+        channel = self.get_channel(self.admin_source.channel_id)
+        if private_channel(channel, self.admin_source, self.user.id) and channel.guild.id == self.admin_source.guild_id:
+          await self.reply_private(channel, self.admin_source, result)
+    except Exception as error:
+      await asyncio.to_thread(self.health.error, "備份排程", type(error).__name__)
 
   @tasks.loop(seconds=30)
   async def scan(self):
     if not self.is_ready():
       return
     try:
+      self.health.last_scan = self.health.clock().isoformat(timespec="seconds")
       async with self.delivery_lock:
         await self.dispatch_due()
     except Exception as error:
-      print(f"提醒掃描失敗（{type(error).__name__}），下次重新檢查。")
+      await asyncio.to_thread(self.health.error, "提醒掃描", type(error).__name__)
 
   async def dispatch_due(self):
     source = self.reminder_source
     channel = self.get_channel(source.channel_id)
     if not private_channel(channel, source, self.user.id) or channel.guild.id != source.guild_id:
-      print("提醒頻道不可用或權限不符，已暫停發送。")
+      if not self.reminder_unavailable:
+        await asyncio.to_thread(self.health.error, "提醒", "頻道不可用或權限不符，已暫停發送")
+      self.reminder_unavailable = True
       return
+    self.reminder_unavailable = False
     while private_channel(channel, source, self.user.id):
       job = await asyncio.to_thread(self.todos.claim, source)
       if not job:
@@ -126,7 +153,7 @@ class RecordClient(discord.Client):
       except Exception as error:
         code = "forbidden" if isinstance(error, discord.Forbidden) else type(error).__name__
         await asyncio.to_thread(self.todos.settle, source, ticket, None, code)
-        print(f"通知 #{ticket} 派送異常（{code}），請核對 delivery。")
+        await asyncio.to_thread(self.health.error, "提醒", f"通知 #{ticket} {code}")
       else:
         await asyncio.to_thread(self.todos.settle, source, ticket, sent.id)
 
@@ -185,6 +212,13 @@ class RecordClient(discord.Client):
       "在此輸入「保留 編號」或「確認刪除 編號」。確認後會清除附件、標籤、待辦與歷史。")
 
   async def manage_records(self, source, text):
+    route = self.router.resolve(source)
+    if not route or route.purpose != Purpose.ADMIN:
+      return "無法操作。"
+    if text == "備份":
+      return await self.backup()
+    if text in ("狀態", "事件") or text.startswith("事件 "):
+      return await asyncio.to_thread(self.health.report, text)
     async with self.records.lock, self.delivery_lock:
       if text == "重試清理":
         remaining = await asyncio.to_thread(self.changes.cleanup, source)
@@ -251,6 +285,7 @@ class RecordClient(discord.Client):
     if number is None:
       return
     if failures:
+      await asyncio.to_thread(self.health.error, "附件", f"記錄 #{number} 未存妥序號 {failures}")
       print(f"記錄 #{number} 已建檔，未存妥的附件序號：{failures}")
     else:
       print(f"記錄 #{number} 已存妥。")
@@ -263,7 +298,8 @@ class RecordClient(discord.Client):
         await self.reply_private(message.channel, source, hint)
 
   async def on_error(self, event_method, *args, **kwargs):
-    print("Discord 事件處理失敗，請檢查本機設定與連線。")
+    import sys
+    await asyncio.to_thread(self.health.error, event_method, type(sys.exception()).__name__)
 
 
 async def connect(settings: Settings):
