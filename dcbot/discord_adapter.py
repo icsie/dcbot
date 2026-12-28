@@ -13,7 +13,7 @@ from .config import Settings
 from .routing import Purpose, Router, Source
 from .rule_admin import RuleAdmin
 from .life import capture
-from . import channel_tracking, life_notices, reports
+from . import channel_tracking, guide, life_notices, navigation, reports, slash
 from .records import Records
 from .search import Search
 
@@ -151,6 +151,12 @@ class RecordClient(discord.Client):
     self.backup_lock = asyncio.Lock()
     self.admin_source = Source(settings.owner_id, settings.guild_id,
                                settings.channels["admin"], False, False)
+    self.search_source = Source(settings.owner_id, settings.guild_id,
+                                settings.channels["search"], False, False)
+    self.todo_source = Source(settings.owner_id, settings.guild_id,
+                              settings.channels["todos"], False, False)
+    self.panel_lock = asyncio.Lock()
+    self.tree = slash.create_tree(self)
     self.delivery_lock = asyncio.Lock()
     self.write_lock = asyncio.Lock()
     self.rule_admin = RuleAdmin(settings.data_dir / "dcbot.sqlite3", self.admin_source)
@@ -159,6 +165,15 @@ class RecordClient(discord.Client):
     self.reminder_source = Source(settings.owner_id, settings.guild_id,
                                   settings.channels["reminders"], False, False)
 
+  def interaction_source(self, interaction):
+    source = Source(interaction.user.id, interaction.guild_id, interaction.channel_id,
+                    interaction.user.bot, False)
+    if (self.user and self.router.resolve(source) and isinstance(interaction.channel, discord.TextChannel)
+        and interaction.channel.id == source.channel_id
+        and interaction.channel.guild.id == source.guild_id
+        and private_channel(interaction.channel, source, self.user.id)):
+      return source
+
   def authorized_reminder(self, interaction):
     source = self.reminder_source
     return (interaction.user.id == source.user_id and interaction.guild_id == source.guild_id
@@ -166,11 +181,13 @@ class RecordClient(discord.Client):
             and private_channel(interaction.channel, source, self.user.id))
 
   async def setup_hook(self):
+    self.add_view(navigation.panel(self))
     self.add_view(ReminderView())
     self.add_view(LifeView())
     self.add_view(TrackingView())
     self.scan.start()
     self.daily.start()
+    await slash.register(self)
 
   async def close(self):
     self.scan.stop()
@@ -282,12 +299,13 @@ class RecordClient(discord.Client):
       else:
         await asyncio.to_thread(channel_tracking.settle, self.records, source, key, sent.id)
 
-  async def reply_private(self, channel, source, text):
+  async def reply_private(self, channel, source, text, view=None):
     for start in range(0, len(text), 900):
       if not private_channel(channel, source, self.user.id):
         return
+      options = {"view": view} if view is not None and start+900 >= len(text) else {}
       await channel.send(text[start:start+900], allowed_mentions=discord.AllowedMentions.none(),
-                         suppress_embeds=True)
+                         suppress_embeds=True, **options)
 
   async def on_ready(self):
     print("Discord 已連線，等待指定頻道的訊息。")
@@ -338,9 +356,11 @@ class RecordClient(discord.Client):
       print("刪除要求已保留，請檢查管理頻道權限。")
       return
     numbers = "、".join(f"#{n}" for n in pending)
+    view = (navigation.deletion_menu(self.admin_source, pending[0]) if len(pending) == 1 else
+            navigation.Menu(self.admin_source.channel_id).link("待確認清單", "pending"))
     await self.reply_private(channel, self.admin_source,
       f"Discord 原訊息已刪除，地端記錄 {numbers} 仍保留。請先在查詢頻道用「原文 編號」核對。"
-      "在此輸入「保留 編號」或「確認刪除 編號」。確認後會清除附件、標籤、待辦與歷史。")
+      "在此輸入「保留 編號」或「確認刪除 編號」。確認後會清除附件、標籤、待辦與歷史。", view)
 
   async def manage_records(self, source, text):
     route = self.router.resolve(source)
@@ -382,10 +402,25 @@ class RecordClient(discord.Client):
       return
     print(f"已收到本人訊息：#{route.name} → {route.purpose.value}")
     private = self.user and private_channel(message.channel, source, self.user.id)
+    text = message.content.strip()
+    topic = guide.request(text) if not getattr(message, "attachments", ()) else None
+    if topic is not None:
+      if private:
+        await self.reply_private(message.channel, source, guide.page(route.name, topic),
+                                 navigation.help_menu(self, source, topic))
+      return
     if route.purpose == Purpose.ADMIN:
       if private:
-        answer = await self.manage_records(source, message.content.strip())
-        await self.reply_private(message.channel, source, answer)
+        if text == "操作面板":
+          answer = await navigation.pin_panel(self, message.channel)
+        else:
+          answer = await self.manage_records(source, text)
+        view = None
+        if text == "待確認":
+          view = navigation.Menu(source.channel_id).link("逐筆核對", "pending")
+        elif text == "操作面板" and "無法讀取" in answer:
+          view = navigation.panel(self)
+        await self.reply_private(message.channel, source, answer, view)
       return
     if route.purpose in (Purpose.TODO, Purpose.REMINDER):
       if not private:
@@ -443,7 +478,8 @@ class RecordClient(discord.Client):
       if failures:
         hint = f"附件未存妥：{failures}。" + (hint or "")
       if hint:
-        await self.reply_private(message.channel, source, hint)
+        tracked = route.name == "生活" and bool(summary and summary.startswith("已記錄"))
+        await self.reply_private(message.channel, source, hint, navigation.shortcuts(source, number, tracked))
 
   async def on_error(self, event_method, *args, **kwargs):
     import sys
