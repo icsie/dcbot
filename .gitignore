@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 /.envrc
+/llmapi-ca.crt
 /config.toml
 /config.json
 /config.yaml

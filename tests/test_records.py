@@ -79,7 +79,7 @@ class RecordTests(unittest.IsolatedAsyncioTestCase):
     with patch("dcbot.storage._create_v2", side_effect=sqlite3.OperationalError()):
       with self.assertRaises(StorageError):
         initialize_database(self.root, 11, 22)
-    for path in [self.path, next(self.root.glob("before-v9-*"))]:
+    for path in [self.path, next(self.root.glob("before-v10-*"))]:
       with closing(open_database(path)) as db:
         self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
         self.assertEqual(db.execute("SELECT * FROM space").fetchone(), (1, "11", "22"))

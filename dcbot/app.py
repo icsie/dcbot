@@ -15,6 +15,8 @@ from .health import Health
 def main() -> None:
   parser = argparse.ArgumentParser(description="Discord 個人記錄助理")
   modes = parser.add_mutually_exclusive_group()
+  modes.add_argument("--check-llm", action="store_true", help="離線檢查地端 AI 設定與憑證")
+  modes.add_argument("--test-llm", action="store_true", help="僅向地端 AI 傳送合成測試問題")
   modes.add_argument("--check-config", nargs="?", const=Path("config.toml"),
                      type=Path, metavar="FILE", help="離線檢查設定，預設讀取 config.toml")
   modes.add_argument("--connect", action="store_true", help="讀取 config.toml 並連線 Discord")
@@ -22,6 +24,17 @@ def main() -> None:
   modes.add_argument("--backup", action="store_true", help="離線建立完整備份")
   modes.add_argument("--restore-test", type=Path, metavar="BATCH", help="隔離還原指定備份批次")
   args = parser.parse_args()
+  if args.check_llm or args.test_llm:
+    from . import llm
+    try:
+      if args.check_llm:
+        llm.settings()
+        print("地端 LLM 設定格式與 CA 憑證載入成功，尚未連線。")
+      else:
+        print(asyncio.run(llm.probe()))
+    except llm.LLMError as error:
+      raise SystemExit(str(error)) from None
+    return
   if args.backup or args.restore_test:
     try:
       settings = load_settings(Path("config.toml"), require_token=False)
@@ -48,7 +61,7 @@ def main() -> None:
         initialize_database(settings.data_dir, settings.owner_id, settings.guild_id)
       except StorageError as error:
         raise SystemExit(f"資料庫錯誤：{error}") from None
-      print("SQLite v9 私人空間已就緒。")
+      print("SQLite v10 私人空間已就緒。")
     if args.connect:
       from .discord_adapter import connect
 

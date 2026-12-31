@@ -1,4 +1,5 @@
 from contextlib import closing
+from tests.schema_fixture import as_v9
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -104,6 +105,7 @@ class ChangeTests(unittest.IsolatedAsyncioTestCase):
     path = s.data_dir / "dcbot.sqlite3"
     # 僅在此測試的暫存資料庫還原 v4 結構。
     with closing(open_database(path)) as db, db:
+      as_v9(db)
       db.execute("DROP TABLE channel_item")
       db.execute("DROP TABLE channel_rule")
       db.execute("DROP TABLE report_schedule")
@@ -117,7 +119,7 @@ class ChangeTests(unittest.IsolatedAsyncioTestCase):
       db.execute("ALTER TABLE record DROP COLUMN source_state")
       db.execute("PRAGMA user_version = 4")
     initialize_database(s.data_dir, s.owner_id, s.guild_id)
-    snapshot = next(s.data_dir.glob("before-v9-*"))
+    snapshot = next(s.data_dir.glob("before-v10-*"))
     with closing(open_database(snapshot)) as db:
       self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (4,))
     self.assertEqual(self.client.records.get(self.search, 1)[0]["source_state"], "active")

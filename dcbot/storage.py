@@ -5,6 +5,8 @@ from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
+from .knowledge_schema import create_v10
+
 
 class StorageError(Exception):
   """可顯示給使用者的資料庫錯誤。"""
@@ -37,7 +39,7 @@ def _create_v1(db: sqlite3.Connection, owner: str, guild: str) -> None:
 
 
 def _backup(path: Path) -> None:
-  snapshot = path.with_name(f"before-v9-{uuid4().hex}.sqlite3")
+  snapshot = path.with_name(f"before-v10-{uuid4().hex}.sqlite3")
   with closing(open_database(path)) as source, closing(open_database(snapshot)) as copy:
     source.backup(copy)
     if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
@@ -88,7 +90,7 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
       version = db.execute("PRAGMA user_version").fetchone()[0]
       if version == 0:
         _create_v1(db, owner, guild)
-      elif version not in (1, 2, 3, 4, 5, 6, 7, 8, 9):
+      elif not 1 <= version <= 10:
         raise StorageError("不支援此資料庫版本，請使用相容程式，勿重建原檔。")
       match = db.execute("""
         SELECT space.id FROM space JOIN owner ON owner.user_id = space.owner_id
@@ -96,7 +98,7 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
       """, (owner, guild)).fetchone()
       if match is None:
         raise StorageError("私人空間歸屬不符，請核對 owner_id、guild_id 與 data_dir。")
-      if version in (1, 2, 3, 4, 5, 6, 7, 8):
+      if 1 <= version < 10:
         _backup(data_dir / "dcbot.sqlite3")
       if version < 2:
         _create_v2(db)
@@ -192,5 +194,7 @@ def initialize_database(data_dir: Path, owner_id: int, guild_id: int) -> None:
         )""")
         db.execute("CREATE INDEX channel_due ON channel_item(state,due)")
         db.execute("PRAGMA user_version = 9")
+      if version < 10:
+        create_v10(db)
   except (OSError, sqlite3.Error):
     raise StorageError("無法初始化 SQLite，請檢查資料目錄權限、檔案完整性與鎖定狀態。") from None

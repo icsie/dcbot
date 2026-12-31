@@ -4,14 +4,41 @@ dcbot 是供本人使用的 Discord 機器人，在本機保存訊息原文與�
 
 ## v1.3 規劃｜AI 個人知識管理
 
-**目前可用版本仍為 v1.2。** 下列功能與指令是 T25–T39 的需求規劃，尚未接入 Bot。完整規格與 K01–K15 驗收條件保存在本機 `docs/Requirements.md`，舊版封存於 `docs/Requirements-v1.2.md`。依現有 Git 設定，`docs/` 不隨儲存庫發布。
+**Discord 功能仍為 v1.2。** T26 已提供地端 LLM 命令列檢查，以下頻道功能尚未啟用。完整規格與 K01–K15 驗收條件保存在本機 `docs/Requirements.md`，舊版封存於 `docs/Requirements-v1.2.md`。依現有 Git 設定，`docs/` 不隨儲存庫發布。
 
 1. 在 `#管理` 分別啟用 `#想法`、`#學習` 的自建地端 LLM。預設關閉，單筆可用 `!noai` 略過。先保存原文，再非同步回答。
 2. `#想法` 提供可行性與下一步，`#學習` 解釋原理與練習方向。回答附最多 10 個關鍵字按鈕，只在本人選取後建立關聯。
 3. 例如「Python · 38」點選後變成「✓ Python · 39」。再次點擊取消關聯，歷史選取仍為 39。重新加入才升至 40。重複收到同一互動不再加分。排行榜分開呈現個人選取次數、關聯記錄數和 AI 建議次數。
 4. 在 `#查詢` 規劃提供熱門標籤、共同標籤與 PNG 知識圖譜。另包含相似想法提醒、`#ai討論` 多輪討論、學習卡與間隔複習，以及每週和每月知識回顧。
 
-規劃沿用 `dcbot/llm.py`，SQLite v10 將保存回答、選取歷史、討論及學習卡。現行 v1.2 仍使用 SQLite v9，本次文件更新不需升級資料庫。
+### T28 地端回答與關鍵字
+
+`dcbot.analysis.analyze(channel, text)` 依 `ideas` 或 `study` 選擇提示詞，一次請求取得回答與最多 10 個候選詞。純文字回答或關鍵字欄位格式錯誤時保留回答，回傳空候選詞並標記 `needs_retry`。尚未接入 Discord。離線驗證可執行 `.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -k K04 -v`。
+
+### T27 SQLite v10
+
+資料庫已支援回答版本、建議詞、採用事件、關聯、討論及學習卡。兩個 AI 頻道預設停用。升級時保留原標籤並回填關聯記錄數。無法推算的歷史點擊與建議次數從零開始。既有文字標籤操作會更新關聯數，採用事件寫入及 AI 按鈕留待 T30–T31。
+
+執行 `.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -k K03 -v` 可在隔離資料夾測試遷移，不會升級正式資料。正式啟動前請先閱讀下方「升級與復原」。
+
+### T26 地端 LLM 檢查
+
+沿用自建服務網址、`chat-default` 模型與 190 秒逾時。可透過 `LLM_BASE_URL`（HTTPS）及 `LLM_MODEL` 覆寫。CA 憑證預設為專案根目錄的 `llmapi-ca.crt`，其他位置請設定 `LLM_CA_FILE`。金鑰使用 `LLM_API_KEY`，不寫入設定檔或 Git。未設定時一般 Bot 仍可啟動。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+$env:LLM_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'LLM API Key' -AsSecureString)).Password
+try {
+  .\.venv\Scripts\python.exe -X utf8 -m dcbot --check-llm
+  if ($LASTEXITCODE -eq 0) {
+    .\.venv\Scripts\python.exe -X utf8 -m dcbot --test-llm
+  }
+} finally {
+  Remove-Item Env:LLM_API_KEY -ErrorAction SilentlyContinue
+}
+```
+
+`--check-llm` 離線檢查設定和憑證能否載入。只有 `--test-llm` 會向指定服務送出一則合成問題，檢查能否收到非空白回答。兩者都不讀取私人記錄、不需要 Discord Token。只想跑模擬測試可用 `.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -k K02 -v`。
 
 ## 忘記指令時
 
@@ -239,7 +266,7 @@ notepad .\config.toml
 .\.venv\Scripts\python.exe -X utf8 -m dcbot --init-db
 ```
 
-第一次執行會在 `data_dir` 下建立 `dcbot.sqlite3`，預設位置為 `data/dcbot.sqlite3`。再次執行會檢查歸屬，成功時顯示「SQLite v9 私人空間已就緒。」使用 `--connect` 也會在登入前執行相同檢查。`--check-config` 僅檢查設定，不建立資料庫。
+第一次執行會在 `data_dir` 下建立 `dcbot.sqlite3`，預設位置為 `data/dcbot.sqlite3`。再次執行會檢查歸屬，成功時顯示「SQLite v10 私人空間已就緒。」使用 `--connect` 也會在登入前執行相同檢查。`--check-config` 僅檢查設定，不建立資料庫。
 
 [storage.py](dcbot/storage.py) 透過 Python 內建的 `sqlite3` 管理資料表。
 
@@ -251,7 +278,7 @@ notepad .\config.toml
 | `attachment` | 以 record_id 連到原文，保存順序、原名、格式、大小、狀態與 SHA-256。 |
 | `record_tag` | 每列將一個已採用的標籤連到一筆記錄。 |
 
-**升級與復原**　先停止舊 Bot。空庫直接建立 v9，既有 v1 至 v8 先在資料目錄建立並檢核 `before-v9-*.sqlite3` 快照，再以交易升級。失敗會回滾，可排除問題後重試。若需復原，停機並保留現況，複製快照至新的隔離目錄，命名為 `dcbot.sqlite3`，以 SQLTools 檢查版本和歸屬。快照不含附件檔案或升級後的記錄，請另存附件並避免覆蓋現有資料庫。
+**升級與復原**　先停止舊 Bot。空庫直接建立 v10，既有 v1 至 v9 先在資料目錄建立並檢核 `before-v10-*.sqlite3` 快照，再以交易升級。失敗會回滾，可排除問題後重試。若需復原，停機並保留現況，複製快照至新的隔離目錄，命名為 `dcbot.sqlite3`，以 SQLTools 檢查版本和歸屬。快照不含附件檔案或升級後的記錄，請另存附件並避免覆蓋現有資料庫。
 
 ### 驗證原文與附件
 
@@ -329,7 +356,7 @@ ORDER BY id DESC;
 
 已連線時每分鐘檢查一次，預設台北時間凌晨 3 點建立每日備份。若錯過排程，重新連線後補做最近一次並記錄中間缺口。第一次啟用在排定時間前會等到當天指定時刻。自動備份失敗後，排除原因再手動重試。舊批次不自動刪除，請定期核對可用空間，正式備份建議使用另一個儲存裝置。
 
-每個成功批次位於 `backup_dir` 下，以時間與隨機識別碼命名。內含 SQLite v9 快照、該快照引用的附件及 `manifest.json`。備份前後會檢查資料庫、外鍵、附件大小和 SHA-256。尚未存妥的附件也會使整批失敗。資料夾以 `.building-` 開頭代表暫存，請勿用於還原。備份含私人原文，請限制目錄權限。設定、Token、日誌與維運歷史不隨批次複製。
+每個成功批次位於 `backup_dir` 下，以時間與隨機識別碼命名。內含 SQLite v10 快照、該快照引用的附件及 `manifest.json`。備份前後會檢查資料庫、外鍵、附件大小和 SHA-256。尚未存妥的附件也會使整批失敗。資料夾以 `.building-` 開頭代表暫存，請勿用於還原。備份含私人原文，請限制目錄權限。設定、Token、日誌與維運歷史不隨批次複製。
 
 ### 私人管理頻道
 

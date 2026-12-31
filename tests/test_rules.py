@@ -1,6 +1,7 @@
 """T09：以合成事件驗證規則及 SQLite 升級。"""
 
 from contextlib import closing
+from tests.schema_fixture import as_v9
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -99,6 +100,7 @@ class RuleStorageTests(unittest.TestCase):
 
   def test_L07_upgrade_v6(self):
     with closing(open_database(self.path)) as db, db:
+      as_v9(db)
       db.execute("DROP TABLE channel_item")
       db.execute("DROP TABLE channel_rule")
       db.execute("DROP TABLE report_schedule")
@@ -111,11 +113,12 @@ class RuleStorageTests(unittest.TestCase):
     with closing(open_database(self.path)) as db:
       self.assertEqual(status(db, "甲", START)["保養"].progress[0].target, 145000)
       self.assertEqual(db.execute("SELECT count(*) FROM life_notice").fetchone(), (0,))
-    with closing(open_database(next(self.root.glob("before-v9-*")))) as db:
+    with closing(open_database(next(self.root.glob("before-v10-*")))) as db:
       self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
 
   def test_L02_v5_rollback_retry_preserves_todo(self):
     with closing(open_database(self.path)) as db, db:
+      as_v9(db)
       db.execute("DROP TABLE channel_item")
       db.execute("DROP TABLE channel_rule")
       db.execute("DROP TABLE report_schedule")
@@ -133,10 +136,10 @@ class RuleStorageTests(unittest.TestCase):
       self.assertFalse(db.execute("SELECT name FROM sqlite_schema WHERE name LIKE 'life_%' AND type='table'").fetchall())
       db.execute("DROP INDEX life_history")
     initialize_database(self.root, 11, 22)
-    snapshots = list(self.root.glob("before-v9-*"))
+    snapshots = list(self.root.glob("before-v10-*"))
     self.assertEqual(len(snapshots), 2)
     for path in [self.path, *snapshots]:
       with closing(open_database(path)) as db:
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9 if path == self.path else 5,))
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (10 if path == self.path else 5,))
         self.assertEqual(db.execute("SELECT prompt FROM todo").fetchall(), [("既有待辦",)])
         self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])

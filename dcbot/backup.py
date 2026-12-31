@@ -9,6 +9,8 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from .knowledge_schema import TABLES as KNOWLEDGE_TABLES
+
 
 class BackupError(Exception):
   pass
@@ -29,7 +31,7 @@ def inventory(path, settings):
         "PRAGMA foreign_key_check").fetchone():
       raise BackupError("資料庫完整性檢查失敗")
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (5, 6, 7, 8, 9):
+    if not 5 <= version <= 10:
       raise BackupError("資料庫版本不符，請先執行 --init-db")
     if db.execute("SELECT owner_id,guild_id FROM space WHERE id=1").fetchone() != (
         str(settings.owner_id), str(settings.guild_id)):
@@ -50,6 +52,8 @@ def inventory(path, settings):
       tables += ("report_schedule", "report_delivery")
     if version >= 9:
       tables += ("channel_rule", "channel_item")
+    if version >= 10:
+      tables += KNOWLEDGE_TABLES
     for table in tables:
       counts[table] = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
   return {"database": digest(path), "counts": counts, "files": files}

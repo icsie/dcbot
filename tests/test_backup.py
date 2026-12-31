@@ -1,4 +1,5 @@
 from contextlib import closing
+from tests.schema_fixture import as_v9
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -49,6 +50,7 @@ class BackupTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_L02_v5_backup_can_still_restore(self):
     with closing(open_database(self.s.data_dir / "dcbot.sqlite3")) as db, db:
+      as_v9(db)
       db.execute("DROP TABLE channel_item")
       db.execute("DROP TABLE channel_rule")
       db.execute("DROP TABLE report_schedule")

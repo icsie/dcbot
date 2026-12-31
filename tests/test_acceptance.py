@@ -154,7 +154,7 @@ class AcceptanceTests(unittest.IsolatedAsyncioTestCase):
     self.assertFalse(await self.scan_life(4))
     self.assertNotIn("合成案例", await self.post("admin", 5, "查看追蹤"))
 
-  async def test_L12_v9_restore_without_redelivery(self):
+  async def test_L12_v10_restore_without_redelivery(self):
     await self.new_rule("舉啞鈴 每天", "健身")
     await self.post("admin", 1, "啟用追蹤 學習 0天")
     await self.post("admin", 2, "設定報表 每日總覽 07:30")
