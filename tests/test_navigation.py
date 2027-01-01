@@ -1,5 +1,6 @@
 """v1.2 U01–U08：合成私人訊息、按鈕與指令，不連線 Discord。"""
 
+import asyncio
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime
@@ -83,7 +84,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
 
   async def click(self, view, label, key="admin", interaction=None):
     i = interaction or self.interaction(key)
-    button = next(b for b in view.children if b.label == label)
+    button = next(b for b in view.walk_children() if getattr(b,"label",None) == label)
     await button.callback(i)
     return i.response.send_message.await_args
 
@@ -123,6 +124,10 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     await self.click(study, "確認啟用", interaction=i)
     self.assertIn("#學習 啟用", (await self.post("admin", "AI狀態")).args[0])
 
+  def list_text(self, message):
+    return "\n".join(c.content for c in message.kwargs["view"].children
+                     if isinstance(c,discord.ui.TextDisplay))
+
   async def test_U09_lists_all_routes(self):
     for key in ROUTES:
       message = await self.invoke("list",key)
@@ -138,13 +143,33 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
       await self.post("inbox",f"第{n}筆")
     await self.post("inbox","清單")
     a,b = self.channels["inbox"].send.await_args_list
-    self.assertIn("第11筆",a.args[0])
-    self.assertIn("第2筆",b.args[0])
-    self.assertNotIn("第1筆",b.args[0])
-    self.assertEqual(len(a.kwargs["view"].children),15)
-    self.assertNotIn("其他頻道",(await self.post("inbox","清單 2")).args[0])
-    self.assertIn("其他頻道",(await self.invoke("list","search",page=2)).args[0])
-    self.assertIn("第11筆",(await self.click(a.kwargs["view"],"#13 原文","inbox")).args[0])
+    self.assertIn("第11筆",self.list_text(a))
+    self.assertIn("第2筆",self.list_text(b))
+    self.assertNotIn("第1筆",self.list_text(b))
+    self.assertNotIn("其他頻道",self.list_text(await self.post("inbox","清單 2")))
+    self.assertIn("其他頻道",self.list_text(await self.invoke("list","search",page=2)))
+    self.assertIn("第11筆",(await self.click(a.kwargs["view"],"原文","inbox")).args[0])
+    second = await self.click(b.kwargs["view"],"下一頁","inbox")
+    self.assertIn("第1筆",self.list_text(second))
+    self.assertTrue(second.kwargs["ephemeral"])
+
+  async def test_U09_inline_layout(self):
+    for n in range(21):
+      await self.post("todos",f"買東西{n}")
+    i = self.interaction("todos")
+    await self.client.tree.get_command("list",guild=discord.Object(id=self.guild.id)).callback(i,page=2)
+    for offset,call in enumerate([i.response.send_message.await_args,i.followup.send.await_args]):
+      self.assertFalse(call.args)
+      view = call.kwargs["view"]
+      self.assertLessEqual(view.total_children_count,40)
+      parts = view.to_components()
+      for n in range(5):
+        self.assertIn(f"買東西{10-offset*5-n}｜",parts[1+2*n]["content"])
+        self.assertEqual([c["label"] for c in parts[2+2*n]["components"]],
+                         ["完成","修改","改期","查看","刪除"])
+    self.assertEqual([c["label"] for c in parts[-1]["components"]],["上一頁","重新整理","下一頁"])
+    await view.children[4].children[0].callback(self.interaction("todos"))
+    self.assertIn("買東西4",(await self.post("todos","完成記錄")).args[0])
 
   async def test_U09_todo_forms_and_done(self):
     await self.post("life","不同的記錄編號")
@@ -158,14 +183,14 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
       modal.value._value = value
       await modal.on_submit(self.interaction("todos"))
     message = await self.invoke("list","todos")
-    self.assertIn("更新",message.args[0])
-    self.assertIn("每週",message.args[0])
+    self.assertIn("更新",self.list_text(message))
+    self.assertIn("每週",self.list_text(message))
     view = message.kwargs["view"]
     self.assertIn("完成",(await self.click(view,"完成","todos")).args[0])
     self.assertIn("變更",(await self.click(view,"完成","todos")).args[0])
     self.assertEqual(self.db.execute("SELECT count(*) FROM occurrence").fetchone()[0],1)
     self.assertIn("更新",(await self.post("todos","完成記錄")).args[0])
-    self.assertIn("更新",(await self.post("todos","清單")).args[0])
+    self.assertIn("更新",self.list_text(await self.post("todos","清單")))
 
   async def test_U09_delete_and_permissions(self):
     await self.post("todos","待刪除")
@@ -182,7 +207,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(self.db.execute("SELECT count(*) FROM todo").fetchone()[0],0)
     await self.post("todos","另一筆")
     self.assertIn("變更",(await self.click(view,"完成","todos")).args[0])
-    self.assertIn("另一筆",(await self.post("todos","清單")).args[0])
+    self.assertIn("另一筆",self.list_text(await self.post("todos","清單")))
 
   async def test_U09_due_reschedule(self):
     await self.post("todos","原本")
@@ -194,12 +219,79 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     ticket,_ = todos.claim(self.client.reminder_source)
     todos.settle(self.client.reminder_source,ticket,900)
     sent = await self.invoke("list","reminders")
-    self.assertTrue(sent.kwargs["view"].children[0].url.endswith("/900"))
+    self.assertTrue(sent.kwargs["view"].children[2].children[0].url.endswith("/900"))
     src = self.client.todo_source
     row = recent.fetch(self.client.records,src,1)[0]
     self.assertIn("改為",recent.update(todos,src,row,"schedule","3"))
     self.assertIn("失效",todos.act(self.client.reminder_source,900,"OK"))
     self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
+
+  async def edit_list(self, view, key, value, label="修改"):
+    i = self.interaction(key)
+    await self.click(view,label,key,i)
+    form = i.response.send_modal.await_args.args[0]
+    form.value._value = value
+    submit = self.interaction(key)
+    await form.on_submit(submit)
+    return submit.response.send_message.await_args
+
+  async def delete_list(self, view, key, label="刪除"):
+    warning = await self.click(view,label,key)
+    i = self.interaction(key)
+    await self.click(warning.kwargs["view"],"確認永久刪除",key,i)
+    return i.response.edit_message.await_args.kwargs["content"]
+
+  async def test_U10_record_and_search(self):
+    for n,key in enumerate(("inbox","work","life","study","ideas","favorites","ai"),1):
+      await self.post(key,"初始")
+      view = (await self.post(key,"清單")).kwargs["view"]
+      self.assertIn("已修改",(await self.edit_list(view,key,"修正")).args[0])
+      self.assertIn("變更",await self.delete_list(view,key))
+      result = await self.invoke("list","search",record=n)
+      self.assertIn("修正",self.list_text(result))
+      self.assertIn("已修改",(await self.edit_list(result.kwargs["view"],"search","再修正")).args[0])
+      view = (await self.invoke("list","search",record=n)).kwargs["view"]
+      self.assertIn("已刪除",await self.delete_list(view,"search"))
+      self.assertIn("找不到",(await self.invoke("list","search",record=n)).args[0])
+    self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
+
+  async def test_U10_todo_from_search(self):
+    await self.post("life","原始")
+    await self.post("todos","記得買牛奶")
+    view = (await self.invoke("list","search",record=2)).kwargs["view"]
+    self.assertIn("已修改",(await self.edit_list(view,"search","改買豆漿")).args[0])
+    self.assertIn("改買豆漿",self.list_text(await self.invoke("list","todos")))
+    view = (await self.invoke("list","search",record=2)).kwargs["view"]
+    self.assertIn("已刪除",await self.delete_list(view,"search"))
+    self.assertIn("原始",self.list_text(await self.invoke("list","search")))
+
+  async def test_U10_admin_rule_independent(self):
+    preview = await self.post("admin","新增規則 健身 舉啞鈴 每天")
+    await self.post("admin","確認規則 "+preview.args[0].split("「確認規則 ")[1].split("」")[0])
+    await self.post("life","健身 舉啞鈴完成")
+    view = (await self.invoke("list","admin")).kwargs["view"]
+    preview = await self.edit_list(view,"admin","每2天")
+    answer = await self.click(preview.kwargs["view"],"確認修改")
+    self.assertIn("已修改規則",answer.args[0])
+    self.assertIn("變更",await self.delete_list(view,"admin"))
+    current = (await self.post("admin","清單")).kwargs["view"]
+    self.assertIn("已刪除規則",await self.delete_list(current,"admin"))
+    self.assertIn("舉啞鈴完成",self.list_text(await self.invoke("list","life")))
+
+  async def test_U10_card_and_discussion(self):
+    await self.post("study","來源筆記")
+    with self.db:
+      self.db.execute("INSERT INTO llm_response(record_id,version,model,state) VALUES(1,1,'test','ready')")
+      self.db.execute("INSERT INTO discussion(response_id,thread_id) VALUES(1,'555')")
+      self.db.execute("INSERT INTO study_card(response_id,question,answer,next_due) VALUES(1,'Q','A',1)")
+      self.db.execute("INSERT INTO study_review(card_id,due,message_id) VALUES(1,1,'777')")
+    view = (await self.invoke("list","ai")).kwargs["view"]
+    self.assertIn("已修改",(await self.edit_list(view,"ai","新摘要","修改摘要")).args[0])
+    view = (await self.invoke("list","ai")).kwargs["view"]
+    self.assertIn("已刪除本機討論",await self.delete_list(view,"ai"))
+    view = (await self.invoke("list","reminders")).kwargs["view"]
+    self.assertIn("已刪除學習卡",await self.delete_list(view,"reminders","刪除學習卡"))
+    self.assertIn("來源筆記",self.list_text(await self.invoke("list","study")))
 
   async def test_U02_all_routes_help_does_not_record(self):
     for key, route in ROUTES.items():
@@ -207,7 +299,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
       self.assertIn("#" + route.name, response.args[0])
       menu = response.kwargs["view"]
       detail = await self.click(menu, "刪除記錄", key)
-      self.assertIn("先在 Discord", detail.args[0])
+      self.assertIn("/list record:12", detail.args[0])
       home = await self.click(detail.kwargs["view"], "返回主選單", key)
       self.assertIn("操作中心", home.args[0])
     await self.post("todos", "如何刪除錯誤訊息？")
@@ -237,7 +329,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
       await self.post("life", f"測試 {n}")
       await self.missing("life", self.seq)
     await self.restart()
-    page = await self.invoke("delete")
+    page = await self.click(navigation.panel(self.client),"待確認")
     page2 = await self.click(page.kwargs["view"], "下一頁")
     self.assertIn("#5", page2.args[0])
     item = await self.click(page2.kwargs["view"], "查看 #5")
@@ -284,13 +376,48 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     self.assertIn(f"https://discord.com/channels/{self.guild.id}/{ch.id}", urls)
 
   async def test_U04_U06_setup_hook(self):
+    self.enterContext(patch.object(type(self.client.http),"get_guild_commands",new_callable=AsyncMock,return_value=[]))
     with patch.object(type(self.client.http), "upsert_guild_command", new_callable=AsyncMock) as send:
       await self.client.setup_hook()
-      self.assertEqual(send.await_count, 7)
+      send.assert_not_awaited()
       self.assertTrue(any(view.is_persistent() and isinstance(view, navigation.Menu)
                           for view in self.client.persistent_views))
       self.client.scan.cancel()
       self.client.daily.cancel()
+
+  async def test_U06_slow_sync_does_not_block_ready(self):
+    gate, started = asyncio.Event(), asyncio.Event()
+    async def slow(*args):
+      started.set()
+      await gate.wait()
+      return []
+    with (patch.object(self.client,"wait_until_ready",new_callable=AsyncMock),
+          patch.object(type(self.client.http),"get_guild_commands",side_effect=slow),
+          patch.object(type(self.client.http),"upsert_guild_command",new_callable=AsyncMock) as send):
+      await asyncio.wait_for(self.client.setup_hook(),2)
+      await asyncio.wait_for(started.wait(),2)
+      await asyncio.wait_for(self.client.on_ready(),2)
+      self.assertIn("操作中心",(await self.post("life","help")).args[0])
+      self.assertFalse(self.client.command_sync.done())
+      gate.set()
+      await self.client.command_sync
+      self.assertEqual(send.await_count,6)
+
+  async def test_U06_only_changed_commands(self):
+    commands = self.client.tree.get_commands(guild=discord.Object(id=self.s.guild_id))
+    remote = [c.to_dict(self.client.tree) for c in commands]
+    for body in remote:
+      body["version"] = "123"
+      for option in body["options"]:
+        if not option.get("required"):
+          option.pop("required",None)
+    with (patch.object(type(self.client.http),"get_guild_commands",new_callable=AsyncMock,return_value=remote),
+          patch.object(type(self.client.http),"upsert_guild_command",new_callable=AsyncMock) as send):
+      self.assertEqual(await slash.register(self.client),0)
+      send.assert_not_awaited()
+      next(c for c in remote if c["name"]=="list")["options"].pop()
+      self.assertEqual(await slash.register(self.client),1)
+      self.assertEqual(send.await_args.args[-1]["name"],"list")
 
   async def test_U05_U08_fitness_and_delete(self):
     preview = await self.post("admin", "新增規則 健身 舉啞鈴 每天")
@@ -301,9 +428,10 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     shortcuts = recorded.kwargs["view"]
     self.assertIn("今天已完成", (await self.click(shortcuts, "查看狀態", "life")).args[0])
     self.assertIn("舉啞鈴完成", (await self.click(shortcuts, "查看原文", "life")).args[0])
-    self.assertIn("不在待確認", (await self.invoke("delete", record=1)).args[0])
+    self.assertIn("舉啞鈴", self.list_text(await self.invoke("list","search",record=1)))
     await self.missing("life", message)
-    item = await self.invoke("delete", record=1)
+    pending = await self.click(navigation.panel(self.client),"待確認")
+    item = await self.click(pending.kwargs["view"],"查看 #1")
     preview = await self.click(item.kwargs["view"], "刪除記錄")
     self.assertEqual(self.db.execute("SELECT count(*) FROM life_event").fetchone()[0], 1)
     answer = await self.click(preview.kwargs["view"], "確認永久刪除 #1")
@@ -314,17 +442,23 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_U06_slash_registration_and_read_only(self):
     tree = self.client.tree
+    self.enterContext(patch.object(type(self.client.http),"get_guild_commands",new_callable=AsyncMock,return_value=[
+      {"id":"9","type":1,"name":"delete","description":"在管理頻道核對待刪除的記錄，須另外確認"},
+      {"id":"10","type":1,"name":"delete","description":"其他功能"},
+      {"id":"11","type":1,"name":"other"}]))
+    remove = self.enterContext(patch.object(type(self.client.http),"delete_guild_command",new_callable=AsyncMock))
     self.assertFalse(tree.get_commands())
     with patch.object(type(self.client.http), "upsert_guild_command", new_callable=AsyncMock) as send:
       await slash.register(self.client)
       self.assertEqual({c.args[-1]["name"] for c in send.await_args_list},
-                       {"help", "list", "status", "rules", "search", "delete", "report"})
+                       {"help", "list", "status", "rules", "search", "report"})
+      remove.assert_awaited_once_with(self.client.application_id,self.guild.id,9)
       self.assertTrue(all(c.args[-2] == self.s.guild_id for c in send.await_args_list))
       send.side_effect = OSError
       await slash.register(self.client)
     self.assertIn("操作中心", (await self.post("admin", "help")).args[0])
     self.assertIn("刪除記錄", (await self.invoke("help", "life", topic="刪除")).args[0])
-    for name in ("status", "rules", "report", "delete"):
+    for name in ("status", "rules", "report"):
       self.assertTrue((await self.invoke(name)).kwargs["ephemeral"])
       self.assertIn("管理", (await self.invoke(name, "life")).args[0])
     await self.post("life", "原始")
@@ -341,6 +475,6 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
       self.assertIn("無法", (await self.click(menu, "保留記錄", interaction=i)).args[0])
     self.channels["admin"].overwrites = {}
     self.assertIn("無法", (await self.click(menu, "保留記錄")).args[0])
-    self.assertIn("無法", (await self.invoke("delete")).args[0])
+    self.assertIn("無法", (await self.invoke("list")).args[0])
     self.assertIsNone(await self.post("admin", "help"))
     self.assertEqual(self.db.execute("SELECT source_state FROM record").fetchone()[0], "pending")

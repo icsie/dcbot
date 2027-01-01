@@ -24,7 +24,8 @@ def update(todos, source, item, action, value=""):
   """核對清單快照，避免重送按鈕完成下一期。"""
   with todos.session(source, Purpose.TODO) as db:
     number, task = item["record_id"], item["id"]
-    if active(db, source, record=number) != [item]:
+    current = active(db,source,record=number)
+    if not current or any(item[k]!=v for k,v in current[0].items()):
       return "待辦已變更或已處理，請重新輸入「清單」。"
     if db.execute("SELECT 1 FROM delivery WHERE task=? AND state='sending'", (task,)).fetchone():
       return "提醒正在傳送，請稍後再試。"
@@ -74,43 +75,128 @@ def update(todos, source, item, action, value=""):
     return result
 
 
-def fetch(records, source, page):
+def rule_item(row):
+  from .rule_admin import describe, decode_rule
+  status = "啟用" if row["enabled"] else "暫停"
+  text = f"{row['subject']}／{row['name']}｜{status}｜{describe(decode_rule(row['definition']))}"
+  return dict(row, target="規則", content=text)
+
+
+def record_item(db, row, source, records):
+  from dataclasses import replace
+  if row["kind"] == "TODO":
+    origin = replace(source,channel_id=int(row["channel_id"]))
+    if records.router.resolve(origin) and records.router.resolve(origin).purpose == Purpose.TODO:
+      tasks = active(db,origin,record=row["id"])
+      if tasks:
+        return dict(tasks[0],target="待辦",channel_id=row["channel_id"])
+  return dict(row,target="記錄")
+
+
+def reminder_items(db, records, source, offset):
+  rows = db.execute("""
+    SELECT * FROM (
+      SELECT message, 'record' AS category, t.record_id AS ref FROM delivery d
+        JOIN todo t ON t.id=d.task
+      UNION ALL SELECT message,'rule',rule_id FROM life_notice
+      UNION ALL SELECT message,'record',record_id FROM channel_item
+      UNION ALL SELECT message_id,'card',card_id FROM study_review
+    ) x WHERE message IS NOT NULL AND (category='rule' OR EXISTS (
+      SELECT 1 FROM record r WHERE r.author_id=? AND r.source_state!='pending'
+      AND r.id=CASE WHEN x.category='record' THEN x.ref ELSE
+        (SELECT a.record_id FROM study_card c JOIN llm_response a ON a.id=c.response_id WHERE c.id=x.ref) END))
+    ORDER BY CAST(message AS INTEGER) DESC LIMIT 11 OFFSET ?
+  """, (str(source.user_id),offset))
+  result = []
+  for message, category, ref in rows:
+    if category=="rule":
+      item = rule_item(db.execute("SELECT * FROM life_rule WHERE id=?", (ref,)).fetchone())
+    elif category=="card":
+      card = db.execute("SELECT * FROM study_card WHERE id=?", (ref,)).fetchone()
+      item = dict(card,target="學習卡",content=card["question"])
+    else:
+      row = db.execute("SELECT * FROM record WHERE id=?", (ref,)).fetchone()
+      item = record_item(db,row,source,records)
+    result.append(dict(item,message=message))
+  return result
+
+
+def fetch(records, source, page, record=None):
   with records._session(source) as (db, route):
     offset = (page-1)*10
     if route.purpose == Purpose.ADMIN:
-      return []
+      return [rule_item(r) for r in db.execute(
+        "SELECT * FROM life_rule ORDER BY id DESC LIMIT 11 OFFSET ?", (offset,))]
     if route.purpose == Purpose.TODO:
-      return active(db,source,offset)
+      return [dict(r,target="待辦") for r in active(db,source,offset)]
     if route.purpose == Purpose.REMINDER:
-      # Discord 訊息 ID 依建立時間遞增，僅列出可跳轉的通知。
-      rows = db.execute("""
-        SELECT * FROM (
-          SELECT d.message AS message,'待辦｜'||r.content AS content FROM delivery d
-            JOIN todo t ON t.id=d.task JOIN record r ON r.id=t.record_id
-            WHERE r.author_id=? AND r.source_state!='pending'
-          UNION ALL SELECT n.message,'生活｜'||l.subject||' '||l.name FROM life_notice n
-            JOIN life_rule l ON l.id=n.rule_id
-          UNION ALL SELECT c.message,'追蹤｜'||r.content FROM channel_item c
-            JOIN record r ON r.id=c.record_id WHERE r.author_id=? AND r.source_state!='pending'
-          UNION ALL SELECT v.message_id,'複習｜'||c.question FROM study_review v
-            JOIN study_card c ON c.id=v.card_id JOIN llm_response a ON a.id=c.response_id
-            JOIN record r ON r.id=a.record_id WHERE r.author_id=? AND r.source_state!='pending'
-        ) WHERE message IS NOT NULL ORDER BY CAST(message AS INTEGER) DESC LIMIT 11 OFFSET ?
-      """, (str(source.user_id),)*3 + (offset,))
-    else:
-      rows = db.execute("""
-        SELECT * FROM (
-          SELECT r.id,r.channel_id,r.message_id,r.created_utc,r.source_state,
-            coalesce(nullif(trim(r.content),''),(SELECT filename FROM attachment
-              WHERE record_id=r.id ORDER BY position LIMIT 1),'附件') AS content,NULL AS thread
-          FROM record r WHERE r.space_id=1 AND r.author_id=? AND r.source_state!='pending'
-            AND (? OR r.channel_id=?)
-          UNION ALL
-          SELECT r.id,r.channel_id,r.message_id,d.created_utc,r.source_state,
-            '討論｜'||r.content,d.thread_id FROM discussion d
-            JOIN llm_response a ON a.id=d.response_id JOIN record r ON r.id=a.record_id
-            WHERE ? AND r.space_id=1 AND r.author_id=? AND r.source_state!='pending'
-        ) ORDER BY julianday(created_utc) DESC,id DESC LIMIT 11 OFFSET ?
-      """, (str(source.user_id),route.purpose==Purpose.SEARCH,str(source.channel_id),
-            route.purpose==Purpose.DISCUSSION,str(source.user_id),offset))
-    return [dict(row) for row in rows]
+      return reminder_items(db,records,source,offset)
+    rows = db.execute("""
+      SELECT * FROM (
+        SELECT r.id,r.channel_id,r.message_id,r.created_utc,r.source_state,r.kind,
+          r.edited_utc,r.content,(SELECT filename FROM attachment WHERE record_id=r.id
+          ORDER BY position LIMIT 1) AS filename,NULL AS thread,NULL AS discussion_id,NULL AS summary
+        FROM record r WHERE r.space_id=1 AND r.author_id=? AND r.source_state!='pending'
+          AND (? OR r.channel_id=?) AND (? IS NULL OR r.id=?)
+        UNION ALL
+        SELECT r.id,r.channel_id,r.message_id,d.created_utc,r.source_state,r.kind,
+          r.edited_utc,r.content,NULL,d.thread_id,d.id,d.summary FROM discussion d
+          JOIN llm_response a ON a.id=d.response_id JOIN record r ON r.id=a.record_id
+          WHERE ? AND r.space_id=1 AND r.author_id=? AND r.source_state!='pending'
+      ) ORDER BY julianday(created_utc) DESC,id DESC LIMIT 11 OFFSET ?
+    """, (str(source.user_id),route.purpose==Purpose.SEARCH,str(source.channel_id),record,record,
+          route.purpose==Purpose.DISCUSSION,str(source.user_id),offset))
+    return [dict(r,target="討論") if r["thread"] else record_item(db,r,source,records) for r in rows]
+
+
+def auxiliary(client, source, item, action, value):
+  """處理規則、討論摘要與學習卡，永不將其編號當作原文編號。"""
+  target = item["target"]
+  stale = "資料已變更或不存在，請重新整理清單。"
+  with client.records._session(source,write=True) as (db, route):
+    if target=="規則" and route.purpose in (Purpose.ADMIN,Purpose.REMINDER):
+      current = db.execute("SELECT * FROM life_rule WHERE id=?", (item["id"],)).fetchone()
+      if not current or any(current[k]!=item[k] for k in current.keys()):
+        return stale
+      from .rule_admin import RuleAdmin
+      admin = RuleAdmin(client.rule_admin.path,client.admin_source)
+      commands = {"delete":"刪除規則","edit":"修改規則","test":"測試規則",
+                  "toggle":"暫停規則" if current["enabled"] else "啟用規則"}
+      words = [commands[action],str(item["id"])]
+      if action=="edit":
+        words.append(value.strip())
+      now = client.health.clock()
+      try:
+        result = admin.run(db,words,now)
+        if admin.pending:
+          return admin.confirm(db,admin.pending[0],now)
+        return result
+      except ValueError as error:
+        return str(error)
+    if target=="討論" and route.purpose==Purpose.DISCUSSION:
+      key = item["discussion_id"]
+      current = db.execute("""SELECT d.summary FROM discussion d JOIN llm_response a ON d.response_id=a.id
+        JOIN record r ON r.id=a.record_id WHERE d.id=? AND r.author_id=? AND r.source_state!='pending'
+        AND d.thread_id=?""",(key,str(source.user_id),item["thread"])).fetchone()
+      if not current or current[0]!=item["summary"]:
+        return stale
+      if action=="delete":
+        db.execute("DELETE FROM discussion WHERE id=?", (key,))
+        return "已刪除本機討論及對話，保留來源記錄與 Discord 討論串。"
+      if action=="edit" and value.strip():
+        db.execute("UPDATE discussion SET summary=? WHERE id=?", (value.strip(),key))
+        return "已修改討論摘要。"
+    if target=="學習卡" and route.purpose==Purpose.REMINDER:
+      key = item["id"]
+      card = db.execute("""SELECT c.* FROM study_card c JOIN llm_response a ON a.id=c.response_id
+        JOIN record r ON r.id=a.record_id WHERE c.id=? AND r.author_id=? AND r.source_state!='pending'""",
+        (key,str(source.user_id))).fetchone()
+      if not card or any(card[k]!=item[k] for k in card.keys()):
+        return stale
+      if action=="delete":
+        db.execute("DELETE FROM study_card WHERE id=?", (key,))
+        return "已刪除學習卡及複習歷史，原文保留。"
+      if action=="edit" and all(x.strip() for x in value):
+        db.execute("UPDATE study_card SET question=?,answer=? WHERE id=?", (*value,key))
+        return "已修改學習卡。"
+    return "無法套用操作，請核對內容及頻道。"

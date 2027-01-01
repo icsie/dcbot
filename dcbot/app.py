@@ -4,6 +4,7 @@
 import argparse
 import asyncio
 import sqlite3
+from time import perf_counter
 from pathlib import Path
 
 from .config import ConfigError, load_settings
@@ -63,8 +64,9 @@ def main() -> None:
         raise SystemExit(f"資料庫錯誤：{error}") from None
       print("SQLite v10 私人空間已就緒。")
     if args.connect:
+      started = perf_counter()
       from .discord_adapter import connect
-
+      print(f"Discord 模組載入 {perf_counter()-started:.2f} 秒，正在登入。", flush=True)
       try:
         asyncio.run(connect(settings))
       except KeyboardInterrupt:

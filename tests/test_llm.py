@@ -41,7 +41,7 @@ class LLMTests(unittest.IsolatedAsyncioTestCase):
       self.assertFalse(options["trust_env"])
       self.assertFalse(options["follow_redirects"])
       return httpx2.AsyncClient(**options)
-    self.enterContext(patch.object(llm, "DefaultAsyncHttpxClient", side_effect=client))
+    self.enterContext(patch("openai.DefaultAsyncHttpxClient", side_effect=client))
 
   async def test_K02_source_address(self):
     await llm.probe()

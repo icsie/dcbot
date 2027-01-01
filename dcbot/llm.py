@@ -5,10 +5,6 @@ from ipaddress import IPv4Address
 import ssl
 from urllib.parse import urlsplit
 
-import httpx2
-import openai
-from openai import AsyncOpenAI, DefaultAsyncHttpxClient
-
 from .environment import llm_ca, llm_key, setting
 
 DEFAULT_URL = "https://10.20.20.104:8443/v1"
@@ -57,16 +53,24 @@ def settings():
   return url, key, model, context, local or None
 
 
+def _sdk():
+  # 首次 AI 請求才在背景執行緒載入，避免阻塞 Discord 啟動與心跳。
+  import httpx2
+  import openai
+  return openai, httpx2
+
+
 async def complete(question: str, *, system: str = SYSTEM) -> str:
   """供後續佇列使用。失敗時拋出 LLMError，避免把錯誤當成回答。"""
   if not question.strip():
     raise LLMError("請輸入問題。")
   url, key, model, context, local = await asyncio.to_thread(settings)
+  openai, httpx2 = await asyncio.to_thread(_sdk)
   try:
     async with asyncio.timeout(TIMEOUT):
-      async with AsyncOpenAI(
+      async with openai.AsyncOpenAI(
         base_url=url, api_key=key, timeout=TIMEOUT, max_retries=0,
-        http_client=DefaultAsyncHttpxClient(
+        http_client=openai.DefaultAsyncHttpxClient(
           transport=httpx2.AsyncHTTPTransport(verify=context, trust_env=False, local_address=local),
           trust_env=False, follow_redirects=False,
         ),

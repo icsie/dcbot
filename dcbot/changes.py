@@ -26,23 +26,49 @@ class Changes:
         RETURNING id,created_utc
       """, (content, stamp, str(source.user_id), str(source.channel_id),
             str(message_id), stamp)).fetchone()
-      if updated:
-        db.execute("UPDATE llm_response SET state='stale' WHERE record_id=? AND state='ready'",
-                   (updated["id"],))
-        if route.name in ("學習","想法") and content.lstrip().lower().startswith("!noai"):
-          from .ai_admin import mark_skip
-          mark_skip(db,updated["id"])
-        db.execute("""UPDATE discussion SET closed_utc=CURRENT_TIMESTAMP WHERE id IN
-          (SELECT discussion_id FROM discussion_message WHERE message_id LIKE ?)""",
-          (f"ref:%:{updated['id']}",))
-      if updated and route.purpose == Purpose.RECORD and route.name in CHANNELS and not matches(route.name, content):
-        db.execute("DELETE FROM channel_item WHERE record_id=?", (updated["id"],))
-      if updated and route.name == "生活" and (private or db.execute(
-          "SELECT 1 FROM life_event WHERE record_id=?", (updated["id"],)).fetchone()):
-        warning = life.revise(db, updated["id"], content, updated["created_utc"], self.timezone)
-        if warning:
-          return f"原文 #{updated['id']} 已更新。{warning}"
-      return bool(updated)
+      return self._after_edit(db,route,updated,content,private)
+
+  def _after_edit(self, db, route, updated, content, private):
+    if updated:
+      db.execute("UPDATE llm_response SET state='stale' WHERE record_id=? AND state='ready'",
+                 (updated["id"],))
+      if route.name in ("學習","想法") and content.lstrip().lower().startswith("!noai"):
+        from .ai_admin import mark_skip
+        mark_skip(db,updated["id"])
+      db.execute("""UPDATE discussion SET closed_utc=CURRENT_TIMESTAMP WHERE id IN
+        (SELECT discussion_id FROM discussion_message WHERE message_id LIKE ?)""",
+        (f"ref:%:{updated['id']}",))
+    if updated and route.purpose == Purpose.RECORD and route.name in CHANNELS and not matches(route.name, content):
+      db.execute("DELETE FROM channel_item WHERE record_id=?", (updated["id"],))
+    if updated and route.name == "生活" and (private or db.execute(
+        "SELECT 1 FROM life_event WHERE record_id=?", (updated["id"],)).fetchone()):
+      warning = life.revise(db, updated["id"], content, updated["created_utc"], self.timezone)
+      if warning:
+        return f"原文 #{updated['id']} 已更新。{warning}"
+    return bool(updated)
+
+  def from_list(self, source, item, action, value, now):
+    """清單操作直接核對原記錄，不模擬 Discord 刪除事件。"""
+    with self.records._session(source, write=True) as (db, route):
+      row = db.execute("""SELECT * FROM record WHERE id=? AND space_id=1 AND author_id=?
+        AND source_state!='pending'""", (item["id"],str(source.user_id))).fetchone()
+      if not row or any(row[k]!=item[k] for k in
+                        ("channel_id","message_id","edited_utc","source_state","content")):
+        return "記錄已變更或不存在，請重新整理清單。"
+      if route.purpose != Purpose.SEARCH and str(source.channel_id)!=row["channel_id"]:
+        return "無法操作此記錄。"
+      origin = self.records.router.by_id.get(int(row["channel_id"]))
+      if not origin or origin.purpose not in (Purpose.RECORD,Purpose.DISCUSSION,Purpose.TODO):
+        return "無法操作此來源。"
+      number = row["id"]
+      if action == "delete":
+        return self._delete(db,number,row["message_id"])
+      if action != "edit" or not value.strip() or len(value)>4000:
+        return "請輸入 1 至 4000 字。"
+      stamp = now.astimezone(UTC).isoformat(timespec="microseconds")
+      db.execute("UPDATE record SET content=?, edited_utc=? WHERE id=?", (value,stamp,number))
+      result = self._after_edit(db,origin,row,value,True)
+      return result if isinstance(result,str) else f"已修改本機記錄 #{number}。"
 
   def missing(self, source, message_ids):
     # 刪除事件沒有作者，僅接受資料庫中已驗證過歸屬的原訊息。
@@ -103,15 +129,18 @@ class Changes:
       if action == "保留":
         db.execute("UPDATE record SET source_state='kept' WHERE id=?", (number,))
         return f"已保留記錄 #{number}。"
-      event = db.execute("SELECT subject,day FROM life_event WHERE record_id=?", (number,)).fetchone()
-      self._remove(db, number, row["message_id"])
-      answer = f"已刪除地端記錄 #{number} 與關聯排程。"
-      if event:
-        subject = event["subject"]
-        skipped = life.recalculate(db, subject, life.definitions(db).get(subject, {}), self.timezone,
-                                   (date.fromisoformat(event["day"]), int(number)))
-        if skipped:
-          answer += "以下記錄已保留原文，請補報總里程：" + "、".join(map(str, skipped))
+      return self._delete(db,number,row["message_id"])
+
+  def _delete(self, db, number, message_id):
+    event = db.execute("SELECT subject,day FROM life_event WHERE record_id=?", (number,)).fetchone()
+    self._remove(db, number, message_id)
+    answer = f"已刪除地端記錄 #{number} 與關聯排程。"
+    if event:
+      subject = event["subject"]
+      skipped = life.recalculate(db, subject, life.definitions(db).get(subject, {}), self.timezone,
+                                 (date.fromisoformat(event["day"]), int(number)))
+      if skipped:
+        answer += "以下記錄已保留原文，請補報總里程：" + "、".join(map(str, skipped))
     return answer
 
   @staticmethod

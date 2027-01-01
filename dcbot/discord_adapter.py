@@ -3,6 +3,7 @@
 import asyncio
 import re
 from datetime import datetime
+from time import perf_counter
 import aiohttp
 import discord
 from discord.ext import tasks
@@ -145,6 +146,9 @@ class RecordClient(discord.Client):
     intents.guild_messages = True
     intents.message_content = True
     super().__init__(intents=intents, max_messages=None)
+    self.login_started = perf_counter()
+    self.gateway_started = None
+    self.command_sync = None
     self.router = Router(settings.owner_id, settings.guild_id, settings.channels)
     self.records = Records(settings.data_dir, self.router)
     self.search = Search(self.records, lambda: self.health.clock())
@@ -189,6 +193,8 @@ class RecordClient(discord.Client):
             and private_channel(interaction.channel, source, self.user.id))
 
   async def setup_hook(self):
+    started = perf_counter()
+    print(f"Discord 登入 {started-self.login_started:.2f} 秒，正在初始化本機服務。", flush=True)
     self.add_dynamic_items(knowledge_ui.Control)
     await asyncio.to_thread(self.ai.recover)
     self.add_view(navigation.panel(self))
@@ -197,9 +203,26 @@ class RecordClient(discord.Client):
     self.add_view(TrackingView())
     self.scan.start()
     self.daily.start()
-    await slash.register(self)
+    self.gateway_started = perf_counter()
+    print(f"本機初始化 {self.gateway_started-started:.2f} 秒，正在連線 Discord Gateway。", flush=True)
+    self.command_sync = asyncio.create_task(self.sync_commands(), name="dcbot-slash-sync")
+
+  async def sync_commands(self):
+    await self.wait_until_ready()
+    started = perf_counter()
+    try:
+      changed = await slash.register(self)
+      if changed is not None:
+        print(f"斜線指令背景同步 {perf_counter()-started:.2f} 秒，變更 {changed} 項。")
+    except Exception as error:
+      await asyncio.to_thread(self.health.error, "斜線指令", type(error).__name__)
+      print("斜線指令背景同步失敗，仍可使用文字指令。")
 
   async def close(self):
+    if self.command_sync is not None:
+      self.command_sync.cancel()
+      await asyncio.gather(self.command_sync,return_exceptions=True)
+      self.command_sync = None
     await self.ai.close()
     self.scan.stop()
     self.daily.stop()
@@ -320,7 +343,10 @@ class RecordClient(discord.Client):
                          suppress_embeds=True, **options)
 
   async def on_ready(self):
-    print("Discord 已連線，等待指定頻道的訊息。")
+    if self.gateway_started is not None:
+      print(f"Gateway 與伺服器資料就緒 {perf_counter()-self.gateway_started:.2f} 秒。")
+      self.gateway_started = None
+    print("Discord 已連線，等待指定頻道的訊息。", flush=True)
     async with self.records.lock:
       if await asyncio.to_thread(self.changes.cleanup, self.admin_source):
         print("仍有附件未清理，請在管理頻道輸入「重試清理」。")
@@ -465,7 +491,7 @@ class RecordClient(discord.Client):
     print(f"已收到本人訊息：#{route.name} → {route.purpose.value}")
     private = self.user and private_channel(message.channel, source, self.user.id)
     text = message.content.strip()
-    if route.purpose != Purpose.ADMIN and not getattr(message, "attachments", ()):
+    if not getattr(message, "attachments", ()):
       listing = re.fullmatch(r"(?:清單|/list)(?:\s+([1-9][0-9]{0,5}))?",text)
       if listing:
         if private:
