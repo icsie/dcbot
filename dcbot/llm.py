@@ -1,18 +1,21 @@
 """自建 LLM 服務。匯入時不讀取憑證、不連線。"""
 
 import asyncio
-import os
-from pathlib import Path
+from ipaddress import IPv4Address
 import ssl
 from urllib.parse import urlsplit
 
+import httpx2
 import openai
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
+from .environment import llm_ca, llm_key, setting
+
 DEFAULT_URL = "https://10.20.20.104:8443/v1"
 TIMEOUT = 190
-ROOT = Path(__file__).resolve().parents[1]
-SYSTEM = "你是 Discord 助理，請用繁體中文簡短回答。"
+LANGUAGE = ("一律使用台灣繁體中文（zh-TW），遵循台灣慣用詞與標點，避免簡體字和中國大陸用語。"
+            "例如使用「軟體、程式碼、網路、資料庫、執行緒、影片」，保留英文專有名詞和程式碼原文。")
+SYSTEM = LANGUAGE + "請簡短回答。"
 
 
 class LLMError(Exception):
@@ -20,10 +23,18 @@ class LLMError(Exception):
 
 
 def settings():
-  url = os.getenv("LLM_BASE_URL", DEFAULT_URL).strip()
-  key = os.getenv("LLM_API_KEY", "").strip()
-  model = os.getenv("LLM_MODEL", "chat-default").strip()
-  ca = ROOT / os.getenv("LLM_CA_FILE", "llmapi-ca.crt")
+  url = setting("LLM_BASE_URL", DEFAULT_URL)
+  key, source = llm_key(DEFAULT_URL)
+  model = setting("LLM_MODEL", "chat-default")
+  ca, ca_source = llm_ca(DEFAULT_URL)
+  local = setting("LLM_LOCAL_ADDRESS")
+  if local:
+    try:
+      address = IPv4Address(local)
+      if address.is_unspecified or address.is_multicast or address.is_reserved:
+        raise ValueError
+    except ValueError:
+      raise LLMError("LLM_LOCAL_ADDRESS 必須是本機網卡的 IPv4 位址。") from None
   try:
     parts = urlsplit(url)
     valid = (parts.scheme == "https" and parts.hostname and parts.username is None
@@ -35,25 +46,30 @@ def settings():
     raise LLMError("LLM_BASE_URL 必須是有效的 HTTPS 服務位址。")
   if not model:
     raise LLMError("請設定 LLM_MODEL。")
-  if not key or not key.isascii() or not key.isprintable():
-    raise LLMError("請設定有效的 LLM_API_KEY。")
+  if not key:
+    raise LLMError(source + "。")
   try:
     context = ssl.create_default_context(cafile=str(ca))
-  except (OSError, ValueError):
-    raise LLMError("無法載入 CA 憑證，請檢查 LLM_CA_FILE 或專案根目錄的 llmapi-ca.crt。") from None
-  return url, key, model, context
+  except (OSError, ValueError) as exc:
+    reason = ("找不到檔案" if isinstance(exc, FileNotFoundError) else
+              "無讀取權限" if isinstance(exc, PermissionError) else "憑證格式錯誤或無法讀取")
+    raise LLMError(f"CA 憑證{reason}，請檢查 LLM_CA_FILE（{ca_source}）。") from None
+  return url, key, model, context, local or None
 
 
 async def complete(question: str, *, system: str = SYSTEM) -> str:
   """供後續佇列使用。失敗時拋出 LLMError，避免把錯誤當成回答。"""
   if not question.strip():
     raise LLMError("請輸入問題。")
-  url, key, model, context = await asyncio.to_thread(settings)
+  url, key, model, context, local = await asyncio.to_thread(settings)
   try:
     async with asyncio.timeout(TIMEOUT):
       async with AsyncOpenAI(
         base_url=url, api_key=key, timeout=TIMEOUT, max_retries=0,
-        http_client=DefaultAsyncHttpxClient(verify=context, trust_env=False, follow_redirects=False),
+        http_client=DefaultAsyncHttpxClient(
+          transport=httpx2.AsyncHTTPTransport(verify=context, trust_env=False, local_address=local),
+          trust_env=False, follow_redirects=False,
+        ),
       ) as client:
         reply = await client.chat.completions.create(
           model=model,
@@ -68,6 +84,8 @@ async def complete(question: str, *, system: str = SYSTEM) -> str:
                 413: "問題太長了，請縮短。"}
     raise LLMError(messages.get(error.status_code, "AI 服務發生錯誤。")) from None
   except openai.APIConnectionError:
+    if local:
+      raise LLMError("連不上 AI 服務，請檢查 LLM_LOCAL_ADDRESS、網卡及服務狀態。") from None
     raise LLMError("目前連不上 AI 服務。") from None
   except (openai.APIError, ValueError):
     raise LLMError("AI 服務回應格式錯誤。") from None

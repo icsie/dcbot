@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+import re
 
 from . import llm
 
@@ -15,6 +16,8 @@ FORMAT = """
 只輸出一個 JSON 物件，不加 Markdown 或前言。
 answer 為簡短且非空的回答字串。keywords 為依內容相關性由高至低排列的字串陣列，
 最多 10 個不重複的關鍵字，每詞最多 32 字，保留專名中的空格及符號，無適合詞時用 []。
+keywords 優先只列英文原文或通用英文術語。每個概念只列一次，不列中文翻譯、雙語括註或同義縮寫。
+例如「機器學習」只列 "Machine Learning"。只有整組都沒有合適的英文名稱時，才用台灣繁體中文。
 格式範例：{"answer":"協程可在等待時讓出執行權。","keywords":["Python","asyncio"]}
 """
 
@@ -24,6 +27,25 @@ class Analysis:
   answer: str
   keywords: tuple[str, ...] = ()
   needs_retry: bool = False
+
+
+def keyword_labels(words):
+  english, fallback = {}, {}
+  for word in words:
+    label = " ".join(word.split())
+    if not label or not label.isprintable():
+      continue
+    if re.search(r"[\u3400-\u9fff]", label):
+      # 模型有時把兩種語言放在同一個詞，保留英文名稱及 C++、C# 等符號。
+      parts = re.split(r"[()（）／｜|]|(?<=[\u3400-\u9fff])\s*/|/\s*(?=[\u3400-\u9fff])", label)
+      label = next((p.strip() for p in parts if p.isascii() and re.search("[a-zA-Z]", p)), label)
+    if len(label) > 32:
+      continue
+    group = english if label.isascii() else fallback
+    group.setdefault(label.casefold(), label)
+  if not any(re.search("[A-Za-z]", name) for name in english):
+    english.update(fallback)
+  return tuple(english.values())[:10]
 
 
 def parse_analysis(content: str) -> Analysis:
@@ -51,17 +73,10 @@ def parse_analysis(content: str) -> Analysis:
   if not isinstance(words, list) or not all(isinstance(word, str) for word in words):
     return Analysis(answer, needs_retry=True)
 
-  ranked = {}
-  for word in words:
-    label = " ".join(word.split())
-    if label and len(label) <= 32 and label.isprintable():
-      ranked.setdefault(label.casefold(), label)
-      if len(ranked) == 10:
-        break
-  return Analysis(answer, tuple(ranked.values()))
+  return Analysis(answer, keyword_labels(words))
 
 
 async def analyze(channel: str, text: str) -> Analysis:
   if channel not in FOCUS:
     raise llm.LLMError("僅支援想法與學習頻道。")
-  return parse_analysis(await llm.complete(text, system=FOCUS[channel] + FORMAT))
+  return parse_analysis(await llm.complete(text, system=llm.LANGUAGE + FOCUS[channel] + FORMAT))

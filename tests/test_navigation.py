@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import discord
 
-from dcbot import guide, navigation, slash
+from dcbot import guide, navigation, slash, recent
 from dcbot.config import load_settings
 from dcbot.discord_adapter import RecordClient
 from dcbot.routing import ROUTES
@@ -28,6 +28,8 @@ class GuideTests(unittest.TestCase):
     self.assertIn("找不到", guide.page("管理", "xyz123"))
 
   def test_U07_questions_not_notes(self):
+    for question in ("如何修改待辦？", "怎麼刪除待辦事項"):
+      self.assertIn("待確認", guide.page("待辦", guide.request(question)))
     for text, term in (("如何刪除？", "刪除"), ("請問，如何刪除錯誤訊息？", "刪除"),
                        ("怎麼新增規則？", "規則"), ("如何關閉提醒？", "提醒"),
                        ("怎麼查看健身紀錄？", "查詢")):
@@ -98,6 +100,106 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     with patch.object(self.client, "get_channel", return_value=ch):
       await self.client.on_raw_message_delete(event)
     return ch.send.await_args.kwargs["view"]
+
+  async def test_K08_ai_confirmation(self):
+    first = (await self.post("admin", "啟用AI 想法")).kwargs["view"]
+    self.assertEqual([b.label for b in first.children], ["確認啟用", "取消"])
+    self.assertIn("#想法 停用", (await self.post("admin", "AI狀態")).args[0])
+    i = self.interaction()
+    await self.click(first, "取消", interaction=i)
+    self.assertIsNone(i.response.edit_message.await_args.kwargs["view"])
+    self.assertIn("請先", (await self.post("admin", "確認啟用AI 想法")).args[0])
+    current = (await self.post("admin", "啟用AI #想法")).kwargs["view"]
+    await self.click(first, "確認啟用", interaction=i)
+    self.assertIn("失效", i.response.edit_message.await_args.kwargs["content"])
+    denied = self.interaction()
+    denied.user = SimpleNamespace(id=99999,bot=False)
+    await self.click(current, "確認啟用", interaction=denied)
+    self.assertIn("#想法 停用", (await self.post("admin", "AI狀態")).args[0])
+    await self.click(current, "確認啟用", interaction=i)
+    self.assertIn("#想法 啟用", (await self.post("admin", "AI狀態")).args[0])
+    panel = (await self.click(navigation.panel(self.client), "AI 管理")).kwargs["view"]
+    study = (await self.click(panel, "啟用學習")).kwargs["view"]
+    await self.click(study, "確認啟用", interaction=i)
+    self.assertIn("#學習 啟用", (await self.post("admin", "AI狀態")).args[0])
+
+  async def test_U09_lists_all_routes(self):
+    for key in ROUTES:
+      message = await self.invoke("list",key)
+      self.assertTrue(message.kwargs["ephemeral"])
+      if key=="admin":
+        self.assertIn("操作面板",message.args[0])
+      else:
+        self.assertIn("沒有",message.args[0])
+        self.assertIn("沒有",(await self.post(key,"清單")).args[0])
+    self.assertEqual(self.db.execute("SELECT count(*) FROM record").fetchone()[0],0)
+    await self.post("life","其他頻道")
+    for n in range(12):
+      await self.post("inbox",f"第{n}筆")
+    await self.post("inbox","清單")
+    a,b = self.channels["inbox"].send.await_args_list
+    self.assertIn("第11筆",a.args[0])
+    self.assertIn("第2筆",b.args[0])
+    self.assertNotIn("第1筆",b.args[0])
+    self.assertEqual(len(a.kwargs["view"].children),15)
+    self.assertNotIn("其他頻道",(await self.post("inbox","清單 2")).args[0])
+    self.assertIn("其他頻道",(await self.invoke("list","search",page=2)).args[0])
+    self.assertIn("第11筆",(await self.click(a.kwargs["view"],"#13 原文","inbox")).args[0])
+
+  async def test_U09_todo_forms_and_done(self):
+    await self.post("life","不同的記錄編號")
+    await self.post("todos","原本")
+    async def menu():
+      return (await self.post("todos","清單")).kwargs["view"]
+    for label,value in (("修改","更新"),("改期","每週 3")):
+      i = self.interaction("todos")
+      await self.click(await menu(),label,"todos",i)
+      modal = i.response.send_modal.await_args.args[0]
+      modal.value._value = value
+      await modal.on_submit(self.interaction("todos"))
+    message = await self.invoke("list","todos")
+    self.assertIn("更新",message.args[0])
+    self.assertIn("每週",message.args[0])
+    view = message.kwargs["view"]
+    self.assertIn("完成",(await self.click(view,"完成","todos")).args[0])
+    self.assertIn("變更",(await self.click(view,"完成","todos")).args[0])
+    self.assertEqual(self.db.execute("SELECT count(*) FROM occurrence").fetchone()[0],1)
+    self.assertIn("更新",(await self.post("todos","完成記錄")).args[0])
+    self.assertIn("更新",(await self.post("todos","清單")).args[0])
+
+  async def test_U09_delete_and_permissions(self):
+    await self.post("todos","待刪除")
+    view = (await self.invoke("list","todos")).kwargs["view"]
+    self.assertIn("無法",(await self.click(view,"刪除","life")).args[0])
+    confirm = (await self.click(view,"刪除","todos")).kwargs["view"]
+    await self.click(confirm,"取消","todos")
+    self.assertIn("已結束",(await self.click(confirm,"確認永久刪除","todos")).args[0])
+    confirm = (await self.click(view,"刪除","todos")).kwargs["view"]
+    self.assertEqual(self.db.execute("SELECT count(*) FROM todo").fetchone()[0],1)
+    i = self.interaction("todos")
+    await self.click(confirm,"確認永久刪除","todos",i)
+    i.response.edit_message.assert_awaited_once()
+    self.assertEqual(self.db.execute("SELECT count(*) FROM todo").fetchone()[0],0)
+    await self.post("todos","另一筆")
+    self.assertIn("變更",(await self.click(view,"完成","todos")).args[0])
+    self.assertIn("另一筆",(await self.post("todos","清單")).args[0])
+
+  async def test_U09_due_reschedule(self):
+    await self.post("todos","原本")
+    await self.post("todos","1")
+    todos = self.client.todos
+    from datetime import timedelta
+    tomorrow = todos.clock()+timedelta(days=2)
+    todos.clock = lambda: tomorrow
+    ticket,_ = todos.claim(self.client.reminder_source)
+    todos.settle(self.client.reminder_source,ticket,900)
+    sent = await self.invoke("list","reminders")
+    self.assertTrue(sent.kwargs["view"].children[0].url.endswith("/900"))
+    src = self.client.todo_source
+    row = recent.fetch(self.client.records,src,1)[0]
+    self.assertIn("改為",recent.update(todos,src,row,"schedule","3"))
+    self.assertIn("失效",todos.act(self.client.reminder_source,900,"OK"))
+    self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
 
   async def test_U02_all_routes_help_does_not_record(self):
     for key, route in ROUTES.items():
@@ -184,7 +286,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
   async def test_U04_U06_setup_hook(self):
     with patch.object(type(self.client.http), "upsert_guild_command", new_callable=AsyncMock) as send:
       await self.client.setup_hook()
-      self.assertEqual(send.await_count, 6)
+      self.assertEqual(send.await_count, 7)
       self.assertTrue(any(view.is_persistent() and isinstance(view, navigation.Menu)
                           for view in self.client.persistent_views))
       self.client.scan.cancel()
@@ -216,7 +318,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     with patch.object(type(self.client.http), "upsert_guild_command", new_callable=AsyncMock) as send:
       await slash.register(self.client)
       self.assertEqual({c.args[-1]["name"] for c in send.await_args_list},
-                       {"help", "status", "rules", "search", "delete", "report"})
+                       {"help", "list", "status", "rules", "search", "delete", "report"})
       self.assertTrue(all(c.args[-2] == self.s.guild_id for c in send.await_args_list))
       send.side_effect = OSError
       await slash.register(self.client)

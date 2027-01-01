@@ -15,9 +15,11 @@ from dcbot.analysis import Analysis, analyze, parse_analysis
 
 class LLMTests(unittest.IsolatedAsyncioTestCase):
   def setUp(self):
+    self.enterContext(patch("dcbot.environment.local_values", return_value={}))
     self.enterContext(patch("socket.socket.connect", side_effect=AssertionError))
     self.enterContext(patch.dict(os.environ, {
       "LLM_API_KEY": "fake-test-only", "LLM_MODEL": "synthetic",
+      "LLM_LOCAL_ADDRESS": "",
       "LLM_BASE_URL": "https://local.invalid/v1", "LLM_CA_FILE": "fake-ca.crt",
     }, clear=True))
     self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -33,12 +35,30 @@ class LLMTests(unittest.IsolatedAsyncioTestCase):
         raise self.failure
       return httpx2.Response(self.code, json=self.result)
 
-    def transport(**options):
-      self.assertIs(options["verify"], self.context)
+    self.transport = self.enterContext(patch.object(httpx2, "AsyncHTTPTransport",
+      return_value=httpx2.MockTransport(handle)))
+    def client(**options):
       self.assertFalse(options["trust_env"])
       self.assertFalse(options["follow_redirects"])
-      return httpx2.AsyncClient(transport=httpx2.MockTransport(handle), **options)
-    self.enterContext(patch.object(llm, "DefaultAsyncHttpxClient", side_effect=transport))
+      return httpx2.AsyncClient(**options)
+    self.enterContext(patch.object(llm, "DefaultAsyncHttpxClient", side_effect=client))
+
+  async def test_K02_source_address(self):
+    await llm.probe()
+    self.transport.assert_called_once_with(verify=self.context, trust_env=False, local_address=None)
+    self.transport.reset_mock()
+    with patch.dict(os.environ, LLM_LOCAL_ADDRESS="192.0.2.3"):
+      self.failure = httpx2.ConnectError("bind failed")
+      with self.assertRaisesRegex(llm.LLMError, "LLM_LOCAL_ADDRESS"):
+        await llm.probe()
+    self.transport.assert_called_once_with(verify=self.context, trust_env=False, local_address="192.0.2.3")
+
+  async def test_K02_invalid_address(self):
+    for value in ("0.0.0.0", "bad", "192.0.2.1:80"):
+      with patch.dict(os.environ, LLM_LOCAL_ADDRESS=value):
+        with self.assertRaisesRegex(llm.LLMError, "LLM_LOCAL_ADDRESS"):
+          await llm.probe()
+    self.transport.assert_not_called()
 
   async def test_K04_channels(self):
     for channel, focus in (("ideas", ("可行性", "盲點", "下一步")),
@@ -49,7 +69,7 @@ class LLMTests(unittest.IsolatedAsyncioTestCase):
       self.assertEqual(result, Analysis(focus[0], ("Python",)))
       system, user = json.loads(self.requests[-1].content)["messages"]
       self.assertEqual(user, {"role": "user", "content": "Python 協程"})
-      for term in (*focus, "繁體中文", "answer", "keywords"):
+      for term in (*focus, "台灣繁體中文", "英文原文", "answer", "keywords"):
         self.assertIn(term, system["content"])
     self.assertEqual(len(self.requests), 2)
 
@@ -66,6 +86,15 @@ class LLMTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(parse_analysis("```json\n" + raw + "\n```"),
                      Analysis("OK", ("Raspberry Pi", "C++", "C#", *map(str, range(7)))))
     self.assertEqual(parse_analysis('{"answer":"OK","keywords":[]}'), Analysis("OK"))
+
+  def test_K04_english_keywords(self):
+    def labels(words):
+      return parse_analysis(json.dumps({"answer":"回答", "keywords":words})).keywords
+    self.assertEqual(labels(["機器學習", "Machine Learning", "機器學習（Machine Learning）",
+                             "machine learning", "C++ (語言)", "C#", "輸入輸出 / I/O"]),
+                     ("Machine Learning", "C++", "C#", "I/O"))
+    self.assertEqual(labels(["台灣茶", "台灣茶", "烏龍茶"]), ("台灣茶","烏龍茶"))
+    self.assertEqual(labels(["資料庫"]*11 + ["Database"]), ("Database",))
 
   def test_K04_retry(self):
     for raw in ("保留", '{"answer":"保留"}', '{"answer":"保留","keywords":[1,"x"]}',

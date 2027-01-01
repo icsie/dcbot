@@ -76,6 +76,17 @@ class Menu(discord.ui.View):
     return self
 
 
+def ai_confirmation(client, name):
+  deadline = client.ai_confirmations.get(name)
+  if deadline is None:
+    return None
+  menu = Menu(client.admin_source.channel_id)
+  key = (name, deadline)
+  menu.link("確認啟用", "accept", key).link("取消", "decline", key)
+  menu.children[0].style = discord.ButtonStyle.success
+  return menu
+
+
 def panel(client):
   menu = Menu(client.admin_source.channel_id, persistent=True)
   for action, label in QUICK.items():
@@ -150,10 +161,21 @@ async def navigate(interaction, source, action, key=None):
   if action=="probe":
     await interaction.response.defer(ephemeral=True,thinking=True)
     return await reply(interaction,await client.manage_records(source,"AI測試"),deferred=True)
-  if action in ("enable","disable","accept"):
-    cmd = {"enable":"啟用AI","disable":"停用AI","accept":"確認啟用AI"}[action]
-    menu = Menu(source.channel_id).link("確認啟用","accept",key) if action=="enable" else None
-    return await reply(interaction,await client.manage_records(source,cmd+" "+key),menu)
+  if action in ("enable","disable"):
+    cmd = "啟用AI" if action == "enable" else "停用AI"
+    answer = await client.manage_records(source,cmd+" "+key)
+    return await reply(interaction,answer,ai_confirmation(client,key) if action=="enable" else None)
+  if action in ("accept","decline"):
+    name, deadline = key
+    if (client.ai_confirmations.get(name) != deadline or
+        deadline <= asyncio.get_running_loop().time()):
+      answer = f"這次確認已失效。請使用最新的確認訊息或重新輸入「啟用AI {name}」。"
+    elif action == "decline":
+      client.ai_confirmations.pop(name)
+      answer = f"已取消，#{name} 的 AI 設定維持不變。"
+    else:
+      answer = await client.manage_records(source,"確認啟用AI "+name)
+    return await interaction.response.edit_message(content=answer,view=None)
   if action == "todos":
     return await reply(interaction, await asyncio.to_thread(todo_list, client))
   if action in ADMIN:

@@ -4,6 +4,7 @@
 !.env.example
 /.envrc
 /llmapi-ca.crt
+/dcbot/llmapi-ca.crt
 /config.toml
 /config.json
 /config.yaml

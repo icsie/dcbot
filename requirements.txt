@@ -11,5 +11,6 @@ multidict==7.3.0
 openai==3.77.0
 Pillow==13.0.0
 propcache==0.5.4
+python-dotenv==1.2.5
 tzdata==2026.6
 yarl==1.25.1

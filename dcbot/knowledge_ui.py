@@ -218,7 +218,7 @@ async def thread_message(client,message):
       if context:
         summary = text=="整理摘要"
         prompt = "以繁體中文整理討論摘要與下一步。" if summary else "依提供的資料以繁體中文回答最後一個問題。"
-        result = await llm.complete(context,system=prompt)
+        result = await llm.complete(context,system=llm.LANGUAGE + prompt)
         await send(await run(answer=result,event=message.id,summary=summary))
     except (knowledge.Invalid,llm.LLMError) as error:
       await send(str(error))

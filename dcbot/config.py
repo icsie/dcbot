@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import time
-import os
+from .environment import setting
 from pathlib import Path
 import tomllib
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -81,8 +81,8 @@ def load_settings(path: Path, *, require_token: bool = True) -> Settings:
   backup = directory("backup_dir")
   if data.is_relative_to(backup) or backup.is_relative_to(data):
     raise ConfigError("資料與備份目錄不可相同或互相包含。")
-  token = os.getenv("DISCORD_TOKEN", "").strip() if require_token else ""
+  token = setting("DISCORD_TOKEN") if require_token else ""
   if require_token and not token:
-    raise ConfigError("請設定環境變數 DISCORD_TOKEN。")
+    raise ConfigError("請在專案根目錄 .env 或環境變數設定 DISCORD_TOKEN。")
   return Settings(owner, guild, channels, timezone, config["reminder_time"],
                   config["backup_time"], data, backup, token)

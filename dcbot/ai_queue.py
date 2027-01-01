@@ -1,7 +1,7 @@
 """有界地端分析。只有短暫的狀態轉換持有 SQLite 交易。"""
 
 import asyncio
-import os
+from .environment import setting
 
 from . import analysis, llm
 
@@ -69,7 +69,7 @@ class AnalysisQueue:
       version = last["version"] + 1 if last else 1
       return db.execute("""INSERT INTO llm_response(record_id,version,source_edited_utc,
         model,state,error_code,finished_utc) VALUES(?,?,?,?,?,?,CASE WHEN ? THEN CURRENT_TIMESTAMP END)""",
-        (number, version, row["edited_utc"], os.getenv("LLM_MODEL", "chat-default").strip(),
+        (number, version, row["edited_utc"], setting("LLM_MODEL", "chat-default"),
          "failed" if busy else "queued", "busy" if busy else None, busy)).lastrowid
 
   def _transition(self, source, job, state, *, result=None, error=None, message=None):

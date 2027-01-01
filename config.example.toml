@@ -1,4 +1,4 @@
-# 以下 ID 均為假資料。Token 只從環境變數 DISCORD_TOKEN 讀取。
+# 以下 ID 均為假資料。Discord 與 LLM 金鑰請填在專案根目錄的 .env。
 owner_id = 101
 guild_id = 102
 timezone = "Asia/Taipei"

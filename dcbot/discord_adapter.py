@@ -1,6 +1,7 @@
 """Discord 事件入口與本機收存狀態。"""
 
 import asyncio
+import re
 from datetime import datetime
 import aiohttp
 import discord
@@ -8,7 +9,7 @@ from discord.ext import tasks
 from .todos import Todos
 from .changes import Changes
 from .health import Health
-from . import ai_queue
+from . import ai_queue, list_ui
 from . import ai_admin, knowledge, knowledge_ui, study, insights, llm
 
 from .config import Settings
@@ -464,6 +465,12 @@ class RecordClient(discord.Client):
     print(f"已收到本人訊息：#{route.name} → {route.purpose.value}")
     private = self.user and private_channel(message.channel, source, self.user.id)
     text = message.content.strip()
+    if route.purpose != Purpose.ADMIN and not getattr(message, "attachments", ()):
+      listing = re.fullmatch(r"(?:清單|/list)(?:\s+([1-9][0-9]{0,5}))?",text)
+      if listing:
+        if private:
+          await list_ui.show(self,source,message.channel,int(listing[1] or 1))
+        return
     topic = guide.request(text) if not getattr(message, "attachments", ()) else None
     if topic is not None:
       if private:
@@ -477,7 +484,9 @@ class RecordClient(discord.Client):
         else:
           answer = await self.manage_records(source, text)
         view = None
-        if text == "待確認":
+        if text.startswith("啟用AI "):
+          view = navigation.ai_confirmation(self,text.partition(" ")[2].strip().lstrip("#"))
+        elif text == "待確認":
           view = navigation.Menu(source.channel_id).link("逐筆核對", "pending")
         elif text == "操作面板" and "無法讀取" in answer:
           view = navigation.panel(self)

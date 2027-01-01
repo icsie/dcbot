@@ -5,7 +5,7 @@ import aiohttp
 import discord
 from discord import app_commands
 
-from . import navigation
+from . import navigation, list_ui
 
 
 def create_tree(client):
@@ -16,6 +16,8 @@ def create_tree(client):
     source = client.interaction_source(interaction)
     if not source:
       return await navigation.reply(interaction, "無法操作此頻道。")
+    if action == "list":
+      return await list_ui.show(client,source,interaction.channel,value,interaction)
     if action == "help":
       return await navigation.navigate(interaction, source, "topic", value)
     if action == "search":
@@ -39,6 +41,11 @@ def create_tree(client):
   @app_commands.describe(topic="例如刪除、健身、提醒")
   async def help_command(interaction: discord.Interaction, topic: str = ""):
     await run(interaction, "help", topic)
+
+  @tree.command(name="list", guild=guild, description="列出最近 10 筆及操作按鈕，管理頻道請用操作面板")
+  @app_commands.describe(page="頁碼，預設為第 1 頁")
+  async def list_command(interaction: discord.Interaction, page: app_commands.Range[int, 1, 999999] = 1):
+    await run(interaction, "list", page)
 
   @tree.command(name="status", guild=guild, description="在管理頻道查看系統狀態")
   async def system(interaction: discord.Interaction):

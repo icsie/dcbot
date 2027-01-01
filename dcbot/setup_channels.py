@@ -2,7 +2,7 @@
 
 import asyncio
 import getpass
-import os
+from .environment import setting
 from pathlib import Path
 import sys
 
@@ -121,7 +121,7 @@ async def resolve_members(client, guild_id, owner_id):
 
 
 async def setup():
-  token = os.getenv("DISCORD_TOKEN", "").strip()
+  token = setting("DISCORD_TOKEN")
   if not token:
     if not sys.stdin.isatty():
       raise ConfigError("請使用互動式終端機或設定 DISCORD_TOKEN。")

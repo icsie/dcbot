@@ -1,6 +1,27 @@
 # dcbot｜Discord 個人記錄助理
 
+[日常速查｜11 個頻道怎麼用、如何改錯與設定提醒](tips.md)
+
+## 快速清單
+
+在 #管理 以外的私人頻道輸入 `/list` 或 `清單`，每頁最近 10 筆，每則最多 5 列操作按鈕。斜線指令回覆僅本人可見，文字指令則回覆在原頻道。下一頁用 `/list page:2` 或 `清單 2`。按鈕閒置 10 分鐘或重啟後請重新列出。
+
+- #查詢 跨頻道列出記錄，其他記錄頻道列出各自的原文和相關記錄。#ai討論 也提供討論串連結。#提醒 列出可跳轉的待辦、生活、追蹤及學習卡通知。
+- #待辦 顯示最近未完成的事項。完成只結束最早的一期。修改只變更本機文字。改期會取代全部未完成排程，保留已完成歷史。刪除需再次確認，連同本機排程和歷史清除。Discord 原訊息會保留。若原訊息已被刪除，請改到 #管理 核對待確認清單。
+
 dcbot 是供本人使用的 Discord 機器人，在本機保存訊息原文與附件，支援關鍵字搜尋、待辦提醒及每日完整備份。
+
+## 本機設定（一次填寫）
+
+若舊 PowerShell 的 `LLM_CA_FILE` 指向已不存在的專案根目錄 `llmapi-ca.crt`，且服務端點與 `.env` 相同，Bot 會改讀 `.env` 中的憑證路徑。其他明確指定的路徑仍優先使用。可在 #管理 輸入 `AI狀態` 查看金鑰、憑證來源及檔案是否存在。
+
+多網卡主機可在 `.env` 設定 `LLM_LOCAL_ADDRESS=10.21.20.3`，請換成該主機的 IPv4。重啟 Bot 後，所有地端 LLM 請求都會綁定此位址。綁定失敗不會改走其他網卡。留空則交由系統選擇。這項設定不影響 Discord 連線、Windows 路由或服務端 IP 白名單。
+
+- `config.toml` 管理使用者、伺服器、頻道、時區、資料及備份路徑。已有此檔可沿用。
+- 專案根目錄的 `.env` 管理 Discord 與地端 LLM 連線。首次下載後如尚無此檔，執行 `if (-not (Test-Path .env)) { Copy-Item .env.example .env }`。在本機編輯器填入 `DISCORD_TOKEN` 和 `LLM_API_KEY`，以 UTF-8 儲存。只使用 Discord 時可留空 LLM 金鑰。
+- 核對 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_CA_FILE`。範例憑證位於 `dcbot/llmapi-ca.crt`，相對路徑從專案根目錄計算。請使用 CA 公開憑證。
+- 設定優先順序為程序環境變數、專案 `.env`、程式預設值。若環境變數 `LLM_API_KEY` 空白或格式無效，且服務端點相同，會改讀 `.env`。若覆寫端點，需另提供對應的環境變數金鑰。在 #管理 輸入 `AI狀態` 可查看金鑰來源。修改後重啟 Bot。`python-dotenv` 僅讀取指定檔案，不展開變數或修改系統設定。
+- `.env` 為明文檔案，請限制存取權限，不要分享或提交。只提交不含金鑰的 `.env.example`。
 
 ## v1.3｜AI 個人知識管理
 
@@ -13,7 +34,9 @@ dcbot 是供本人使用的 Discord 機器人，在本機保存訊息原文與�
 
 ### 第一次使用
 
-先依下方 T26 設定憑證與端點。在私人 `#管理` 輸入 `操作面板` → **AI 管理**，或使用 `AI狀態`、`AI測試`。測試只傳合成問題。輸入 `啟用AI 學習`，閱讀資料範圍後於五分鐘內輸入 `確認啟用AI 學習`。想法頻道需另外啟用。用 `停用AI 學習` 暫停新請求。忘記指令時輸入 `help AI`。
+先依下方 T26 設定憑證與端點。在私人 `#管理` 輸入 `操作面板` → **AI 管理**，或使用 `AI狀態`、`AI測試`。測試只傳合成問題。輸入 `啟用AI 學習`，閱讀資料範圍後於五分鐘內按「確認啟用」或「取消」。也可輸入 `確認啟用AI 學習`。想法頻道需另外啟用。用 `停用AI 學習` 暫停新請求。忘記指令時輸入 `help AI`。
+
+AI 回答、討論和摘要使用台灣繁體中文。建議標籤優先保留英文原文，整組沒有英文候選詞時才保留中文。自訂標籤和已採用的歷史標籤不受影響。
 
 在 `#學習` 試傳「用 Python 解釋協程和執行緒的差別」，按回答下的關鍵字，再到 `#查詢` 查看 `標籤 Python`。若不希望單筆送至模型，請在原文前加 `!noai `，之後編輯移除此標記仍會略過。純附件不分析。刪除 Discord 原文後，仍需到 `#管理` 確認刪除本機資料。
 
@@ -46,18 +69,13 @@ dcbot 是供本人使用的 Discord 機器人，在本機保存訊息原文與�
 
 ### T26 地端 LLM 檢查
 
-沿用自建服務網址、`chat-default` 模型與 190 秒逾時。可透過 `LLM_BASE_URL`（HTTPS）及 `LLM_MODEL` 覆寫。CA 憑證預設為專案根目錄的 `llmapi-ca.crt`，其他位置請設定 `LLM_CA_FILE`。金鑰使用 `LLM_API_KEY`，不寫入設定檔或 Git。未設定時一般 Bot 仍可啟動。
+沿用自建服務網址、`chat-default` 模型與 190 秒逾時。可透過 `LLM_BASE_URL`（HTTPS）及 `LLM_MODEL` 覆寫。CA 憑證預設為專案根目錄的 `llmapi-ca.crt`，其他位置請設定 `LLM_CA_FILE`。金鑰使用 `LLM_API_KEY`，不寫入 TOML 或 Git。未設定時一般 Bot 仍可啟動。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:LLM_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'LLM API Key' -AsSecureString)).Password
-try {
-  .\.venv\Scripts\python.exe -X utf8 -m dcbot --check-llm
-  if ($LASTEXITCODE -eq 0) {
-    .\.venv\Scripts\python.exe -X utf8 -m dcbot --test-llm
-  }
-} finally {
-  Remove-Item Env:LLM_API_KEY -ErrorAction SilentlyContinue
+.\.venv\Scripts\python.exe -X utf8 -m dcbot --check-llm
+if ($LASTEXITCODE -eq 0) {
+  .\.venv\Scripts\python.exe -X utf8 -m dcbot --test-llm
 }
 ```
 
@@ -93,7 +111,7 @@ try {
 
 文字求助在記錄、待辦和提醒處理前辨識，不會新增記錄或完成待辦。使用本機固定句型，不做自由問答。含附件的訊息仍按原頻道流程處理。
 
-新版 Bot 連線時只在設定的伺服器逐一註冊六個斜線指令。若看不到，請核對應用程式安裝與使用應用程式指令的權限，並檢查 #管理 的「事件」。註冊失敗時文字指令仍可用。面板需讀取訊息歷史與置頂權限。詳見 [Discord 應用程式指令](https://docs.discord.com/developers/interactions/application-commands)。
+新版 Bot 連線時只在設定的伺服器逐一註冊七個斜線指令。若看不到，請核對應用程式安裝與使用應用程式指令的權限，並檢查 #管理 的「事件」。註冊失敗時文字指令仍可用。面板需讀取訊息歷史與置頂權限。詳見 [Discord 應用程式指令](https://docs.discord.com/developers/interactions/application-commands)。
 
 ## 開發狀態
 
@@ -279,7 +297,7 @@ notepad .\config.toml
 .\.venv\Scripts\python.exe -X utf8 -m dcbot --check-config
 ```
 
-[config.py](dcbot/config.py) 用 `tomllib` 讀取 TOML，並用 `os.getenv` 讀取環境變數 `DISCORD_TOKEN`。未設定時會提示缺少該變數。單獨建立 `.env` 檔案不會設定環境變數，本專案目前不自動載入該檔案。請勿將真實 Token 寫入 TOML 或提交至 Git。
+[config.py](dcbot/config.py) 使用 `tomllib` 讀取 TOML，再由 [environment.py](dcbot/environment.py) 讀取 `DISCORD_TOKEN`。請依頁首「本機設定」填寫 `.env`。
 
 ## SQLite 私人空間
 
@@ -430,12 +448,9 @@ python -X utf8 -m dcbot --restore-test (Join-Path .\backups $batch)
 
 ### 自動建立 11 個私人文字頻道
 
-在專案根目錄開啟新的 PowerShell，使用隱藏提示輸入 Bot Token。環境變數會留在這個視窗及其子程序，請勿將 Token 寫進指令或貼到聊天。
+在專案根目錄開啟 PowerShell。完成頁首的 `.env` 設定後，只有尚未建立 `config.toml` 時才需要執行頻道建立工具。
 
 ```powershell
-$secret = Read-Host "Bot Token" -AsSecureString
-$env:DISCORD_TOKEN = [System.Net.NetworkCredential]::new("", $secret).Password
-$secret.Dispose()
 .\.venv\Scripts\python.exe -X utf8 -m dcbot.setup_channels
 ```
 
@@ -443,27 +458,19 @@ $secret.Dispose()
 
 程式只比對 Bot 看得見的分類與頻道。請先確認沒有被隱藏的同名分類。分類外的同名頻道不會沿用。若中斷，請先檢查現況再重跑。程式不覆寫既有設定，不刪除頻道，也不修改既有權限。完成後可移除 Bot 的「管理頻道」權限。
 
-在同一視窗執行以下指令，確認設定通過後再連線。按 Ctrl+C 停止後清除環境變數。
+確認設定通過後再連線。按 Ctrl+C 停止。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m dcbot --check-config
 .\.venv\Scripts\python.exe -X utf8 -m dcbot --connect
-Remove-Item Env:DISCORD_TOKEN
 ```
 
 ### 日後重新連線
 
-已有設定檔時，在新的 PowerShell 視窗執行下列指令。指令會在結束時移除該視窗的暫用環境變數。
+已有設定檔時，在專案根目錄執行下列指令。
 
 ```powershell
-$secret = Read-Host "測試 Bot Token" -AsSecureString
-try {
-  $env:DISCORD_TOKEN = [System.Net.NetworkCredential]::new("", $secret).Password
-  .\.venv\Scripts\python.exe -X utf8 -m dcbot --connect
-} finally {
-  Remove-Item Env:DISCORD_TOKEN -ErrorAction SilentlyContinue
-  $secret.Dispose()
-}
+.\.venv\Scripts\python.exe -X utf8 -m dcbot --connect
 ```
 
 ### 驗證頻道分流
@@ -551,11 +558,11 @@ T00 是專案準備階段。為了逐步練習，將 T01 拆成六個小階段�
 
 ## Windows 關閉與重啟
 
-在 Bot 所在的 PowerShell 按 Ctrl+C，等到命令提示字元返回。若正在備份，請先等待批次完成。重啟前確認沒有其他執行個體，依上方「日後重新連線」重新輸入 Token 並啟動。查看管理頻道的 `狀態` 和 `事件`，核對補送與未確定的通知。離線演練時保持 Bot 停止，只使用 `--backup`、`--restore-test` 或離線測試指令。
+在 Bot 所在的 PowerShell 按 Ctrl+C，等到命令提示字元返回。若正在備份，請先等待批次完成。重啟前確認沒有其他執行個體，依上方「日後重新連線」啟動。查看管理頻道的 `狀態` 和 `事件`，核對補送與未確定的通知。離線演練時保持 Bot 停止，只使用 `--backup`、`--restore-test` 或離線測試指令。
 
 ## 本機資料
 
-Token 由環境變數提供。專案根目錄的 `.env`、`config.toml`、`data/`、`attachments/`、`logs/` 與 `backups/` 已列入 Git 排除清單。設定範例只能使用假資料。
+Token 由 `.env` 或環境變數提供。專案根目錄的 `.env`、`config.toml`、`data/`、`attachments/`、`logs/` 與 `backups/` 已列入 Git 排除清單。設定範例只能使用假資料。
 
 ## 開發文件
 

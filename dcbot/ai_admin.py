@@ -1,5 +1,6 @@
 """本機 AI 設定及明確啟用。"""
-import os
+from .environment import llm_ca, llm_key, setting
+from .llm import DEFAULT_URL
 
 from .ai_queue import CHANNELS
 from .routing import Purpose
@@ -14,18 +15,23 @@ def manage(records, source, text):
       states = dict(db.execute("SELECT state,count(*) FROM llm_response GROUP BY state"))
       last = db.execute("""SELECT error_code FROM llm_response WHERE state='failed'
         ORDER BY id DESC LIMIT 1""").fetchone()
-      lines = [f"模型 {os.getenv('LLM_MODEL','chat-default')}"]
+      lines = [f"模型 {setting('LLM_MODEL','chat-default')}"]
+      lines.append("金鑰來源｜" + llm_key(DEFAULT_URL)[1])
+      ca, ca_source = llm_ca(DEFAULT_URL)
+      lines.append(f"CA 來源｜{ca_source}｜{'檔案存在' if ca.is_file() else '找不到檔案'}")
       lines.extend(f"#{name} {'啟用' if settings[k] else '停用'}" for name,k in CHANNELS.items())
       lines.append(f"生成 {states.get('running',0)}｜等候 {states.get('queued',0)}｜最近錯誤 {last[0] if last else '無'}")
       lines.append("AI測試｜啟用AI 想法｜停用AI 學習｜help AI")
       return "\n".join(lines)
     cmd, _, name = text.partition(" ")
-    key = CHANNELS.get(name.strip().lstrip("#"))
+    name = name.strip().lstrip("#")
+    key = CHANNELS.get(name)
     if not key or cmd not in ("啟用AI","確認啟用AI","停用AI"):
       return "請輸入「啟用AI 想法」或「停用AI 學習」。"
     if cmd=="啟用AI":
-      return (f"#{name} 的新文字及編輯內容將送至自建地端模型。不讀取附件、連結內容或其他記錄。"
-              f"可用 !noai 略過單筆。確認請輸入「確認啟用AI {name}」。")
+      return (f"**要啟用 #{name} 的 AI 分析嗎？**\n新訊息及編輯後的文字將送至地端模型。"
+              "不讀取附件、連結內容或其他記錄。用 `!noai ` 可略過單筆。\n"
+              f"請在 5 分鐘內按「確認啟用」或「取消」。也可輸入 `確認啟用AI {name}`。")
     enabled = cmd=="確認啟用AI"
     db.execute("UPDATE llm_setting SET enabled=? WHERE channel=?", (enabled,key))
     if not enabled:

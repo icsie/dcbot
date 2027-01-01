@@ -131,7 +131,12 @@ class Todos:
         lines[task] = title + " 待處理 " + self.display(pending[task])
       elif row["next_period"] and task not in lines:
         lines[task] = title + " " + self.display(row["next_period"])
-    return "\n".join(lines.values()) or "目前沒有記錄。"
+    if not lines:
+      return "目前沒有記錄。"
+    text = "\n".join(lines.values())
+    if not history:
+      text += "\n到 #待辦 輸入 /list 可完成、修改、改期或刪除。也可直接編輯自己的原訊息。若已刪除原訊息，請到 #管理 → 待確認。"
+    return text
 
   def claim(self, source):
     """展開已到期的期次，將同項待發通知合併為一次派送。"""
@@ -140,7 +145,8 @@ class Todos:
       for task in db.execute("SELECT * FROM todo WHERE next_period<=?", (now,)).fetchall():
         due = task["next_period"]
         while due and due <= now:
-          db.execute("INSERT INTO occurrence(task,due,notify) VALUES(?,?,?)", (task["id"], due, due))
+          db.execute("INSERT INTO occurrence(task,due,notify) VALUES(?,?,?) ON CONFLICT(task,due) DO NOTHING",
+                     (task["id"], due, due))
           due = (None if task["cadence"] == "單次" else
                  self.advance(due, task["cadence"], task["anchor"]))
         db.execute("UPDATE todo SET next_period=? WHERE id=?", (due, task["id"]))

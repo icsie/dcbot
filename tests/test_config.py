@@ -57,6 +57,6 @@ class ConfigTests(unittest.TestCase):
 
   def test_D03_missing_token(self):
     self.path.write_text(self.example, encoding="utf-8")
-    del os.environ["DISCORD_TOKEN"]
+    os.environ["DISCORD_TOKEN"] = ""
     with self.assertRaisesRegex(ConfigError, "DISCORD_TOKEN"):
       load_settings(self.path)

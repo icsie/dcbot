@@ -112,6 +112,8 @@ class TodoTests(unittest.TestCase):
     self.ask("乙")
     self.assertIn("指定", self.ask("3"))
     self.assertEqual(self.ask("清單").count("未排程"), 2)
+    self.assertIn("編輯自己", self.ask("清單"))
+    self.assertIn("待確認", self.ask("清單"))
     self.service.bind(self.source, 2, 900)
     self.assertIn("未來", self.ask("2020-01-01 08:00", 900))
     self.assertIn("#2", self.ask("3", 900))
