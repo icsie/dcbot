@@ -499,9 +499,13 @@ class RecordClient(discord.Client):
       if listing and (listing[1]!="記錄" or listing[2]):
         if private:
           page = int(listing[2] or 1) if listing[1]=="清單" else 1
+          if page>999999:
+            return await self.reply_private(message.channel,source,"頁碼請填 1 至 999999。")
           number = int(listing[2]) if listing[2] and listing[1]!="清單" else None
           await list_ui.show(self,source,message.channel,page,record=number)
         return
+      if private and re.fullmatch(r"清單\s+[-0-9]+",text):
+        return await self.reply_private(message.channel,source,"頁碼請填 1 至 999999。")
       if private and (text.startswith("/list ") or re.fullmatch(r"記錄\s+[-0-9]+",text)):
         return await self.reply_private(message.channel,source,"編號請填正整數，例如 /list 33。翻頁請用清單 2。")
     topic = guide.request(text) if not getattr(message, "attachments", ()) else None

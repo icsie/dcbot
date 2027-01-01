@@ -305,6 +305,10 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
       thread.name = "自訂名稱"
       self.assertIn("預設名稱",(await self.click(view,"補標題","ai")).args[0])
 
+  async def test_U11_oversized_page(self):
+    self.assertIn("頁碼",(await self.post("life","清單 999999999999999999")).args[0])
+    self.assertEqual(self.db.execute("SELECT count(*) FROM record").fetchone()[0],0)
+
   async def test_U09_lists_all_routes(self):
     for key in ROUTES:
       message = await self.invoke("list",key)

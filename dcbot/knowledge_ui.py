@@ -206,6 +206,11 @@ async def thread_message(client,message):
   async def run(**kwargs):
     return await asyncio.to_thread(discussion.context,client.records,source,thread.id,
                                    channels=client.channels,**kwargs)
+  async def check_continuation():
+    if parent_source(client,thread,message.author)!=source:
+      raise knowledge.Invalid("討論權限已變更。")
+    await run(validate_only=True)
+
   if client.dialog_lock.locked() or client.ai.slots.locked():
     return await send("AI 忙碌中，請稍後重新提問。")
   async with client.dialog_lock, client.ai.slots:
@@ -223,7 +228,7 @@ async def thread_message(client,message):
         summary = text=="整理摘要"
         prompt = "以繁體中文整理討論摘要與下一步。" if summary else "依提供的資料以繁體中文回答最後一個問題。"
         result = await llm.complete(context,system=llm.LANGUAGE + prompt+
-          "請一次完整說明，必要時詳列步驟與範例，不要要求使用者輸入繼續。",parts=3)
+          "請一次完整說明，必要時詳列步驟與範例，不要要求使用者輸入繼續。",parts=3,before_continue=check_continuation)
         await send(await run(answer=result,event=message.id,summary=summary))
     except (knowledge.Invalid,llm.LLMError) as error:
       await send(str(error))

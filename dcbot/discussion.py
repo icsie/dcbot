@@ -1,6 +1,7 @@
 """私人討論串。只在明確確認後引用指定記錄。"""
 from datetime import UTC, datetime
 import json
+from hashlib import blake2s
 import re
 
 from .knowledge import Invalid, response, similar
@@ -63,8 +64,8 @@ def begin(records, source, job, thread, other=0):
 
 
 def context(records, source, thread, *, question=None, event=None, answer=None,
-            summary=False, close=False, export=None, version=None, channels=None):
-  with records._session(source, write=True) as (db, route):
+            summary=False, close=False, export=None, version=None, channels=None, validate_only=False):
+  with records._session(source, write=not validate_only) as (db, route):
     if route.purpose != Purpose.DISCUSSION:
       raise Invalid("請在原討論串操作。")
     row = db.execute("""SELECT d.*,a.answer,r.content,r.id AS number,r.channel_id
@@ -93,11 +94,16 @@ def context(records, source, thread, *, question=None, event=None, answer=None,
         if str(channels[k])==more[1]:
           check(db,k)
       extra = more[0]
+    if validate_only:
+      return
     if export:
       draft = row["summary"]
       if not draft:
         raise Invalid("請先輸入「整理摘要」。")
-      current = db.execute("SELECT max(id) FROM discussion_message WHERE discussion_id=?", (n,)).fetchone()[0]
+      latest = db.execute("SELECT max(id) FROM discussion_message WHERE discussion_id=?", (n,)).fetchone()[0]
+      # 手動編輯摘要不會新增對話，確認按鈕也必須綁定預覽文字。
+      snapshot = f"{n}:{latest}:{draft}".encode("utf-8")
+      current = int.from_bytes(blake2s(snapshot,digest_size=12).digest(),"big")
       if version is None:
         return draft, current
       if version!=current:

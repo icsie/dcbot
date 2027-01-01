@@ -60,11 +60,13 @@ def _sdk():
   return openai, httpx2
 
 
-async def complete(question: str, *, system: str = SYSTEM, parts: int = 1) -> str:
+async def complete(question: str, *, system: str = SYSTEM, parts: int = 1, before_continue=None) -> str:
   """討論限定續答。只有服務回報長度截斷才追加請求。"""
   messages = [{"role":"system","content":system},{"role":"user","content":question}]
   chunks = []
-  for _ in range(parts):
+  for index in range(parts):
+    if index and before_continue:
+      await before_continue()
     try:
       content,reason = await _part(messages)
     except LLMError as error:

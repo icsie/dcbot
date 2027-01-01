@@ -229,6 +229,40 @@ class KnowledgeFlow(unittest.IsolatedAsyncioTestCase):
     self.op("link",first[1][1])
     self.assertEqual(self.db.execute("SELECT count(*) FROM record_relation WHERE state='linked'").fetchone()[0],1)
 
+  async def test_K11_manual_edit_invalidates_export_preview(self):
+    await self.post()
+    discussion.begin(self.records,self.src["study"],1,88)
+    def run(**kwargs):
+      return discussion.context(self.records,self.src["ai"],88,channels=self.s.channels,**kwargs)
+    run(question="整理摘要",event=43)
+    run(answer="原摘要",event=43,summary=True)
+    _,version = run(export="todos")
+    with self.db:
+      self.db.execute("UPDATE discussion SET summary='新摘要' WHERE thread_id='88'")
+    with self.assertRaisesRegex(knowledge.Invalid,"重新預覽"):
+      run(export="todos",version=version)
+    self.assertEqual(self.db.execute("SELECT count(*) FROM todo").fetchone()[0],0)
+    draft,new = run(export="todos")
+    self.assertEqual(draft,"新摘要")
+    self.assertIn("已建立",run(export="todos",version=new))
+
+  async def test_U29_disable_stops_continuation(self):
+    await self.post()
+    discussion.begin(self.records,self.src["study"],1,88)
+    thread = Mock(spec=discord.Thread)
+    thread.parent_id = self.s.channels["ai"]
+    thread.parent = self.channels[thread.parent_id]
+    thread.id,thread.guild,thread.owner_id = 88,thread.parent.guild,999
+    thread.is_private.return_value = True
+    msg = SimpleNamespace(channel=thread,author=SimpleNamespace(id=11,bot=False),
+                          content="問題",webhook_id=None,id=78)
+    async def disable(messages):
+      await self.admin("停用AI 學習")
+      return "部分回答","length"
+    with patch("dcbot.llm._part",side_effect=disable) as part:
+      await self.client.on_message(msg)
+      self.assertEqual(part.await_count,1)
+
   async def test_K11_discuss(self):
     await self.post()
     await self.post("ideas","另一筆")
