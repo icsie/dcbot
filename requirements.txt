@@ -9,6 +9,7 @@ httpx2==2.18.4
 idna==3.22
 multidict==7.3.0
 openai==3.77.0
+Pillow==13.0.0
 propcache==0.5.4
 tzdata==2026.6
 yarl==1.25.1

@@ -8,6 +8,8 @@ from discord.ext import tasks
 from .todos import Todos
 from .changes import Changes
 from .health import Health
+from . import ai_queue
+from . import ai_admin, knowledge, knowledge_ui, study, insights, llm
 
 from .config import Settings
 from .routing import Purpose, Router, Source
@@ -151,6 +153,11 @@ class RecordClient(discord.Client):
     self.backup_lock = asyncio.Lock()
     self.admin_source = Source(settings.owner_id, settings.guild_id,
                                settings.channels["admin"], False, False)
+    self.ai = ai_queue.AnalysisQueue(self.records, self.admin_source, self.health)
+    self.channels = settings.channels
+    self.knowledge_lock = asyncio.Lock()
+    self.dialog_lock = asyncio.Lock()
+    self.ai_confirmations = {}
     self.search_source = Source(settings.owner_id, settings.guild_id,
                                 settings.channels["search"], False, False)
     self.todo_source = Source(settings.owner_id, settings.guild_id,
@@ -181,6 +188,8 @@ class RecordClient(discord.Client):
             and private_channel(interaction.channel, source, self.user.id))
 
   async def setup_hook(self):
+    self.add_dynamic_items(knowledge_ui.Control)
+    await asyncio.to_thread(self.ai.recover)
     self.add_view(navigation.panel(self))
     self.add_view(ReminderView())
     self.add_view(LifeView())
@@ -190,6 +199,7 @@ class RecordClient(discord.Client):
     await slash.register(self)
 
   async def close(self):
+    await self.ai.close()
     self.scan.stop()
     self.daily.stop()
     await super().close()
@@ -253,6 +263,7 @@ class RecordClient(discord.Client):
       self.reminder_unavailable = True
       return
     self.reminder_unavailable = False
+    await knowledge_ui.remind(self,channel,source)
     while private_channel(channel, source, self.user.id):
       job = await asyncio.to_thread(self.todos.claim, source)
       if not job:
@@ -335,6 +346,10 @@ class RecordClient(discord.Client):
                                        private)
     if private and isinstance(result, str):
       await self.reply_private(channel, source, result)
+    if result and private and ai_queue.eligible(data["content"]):
+      number = await asyncio.to_thread(ai_admin.edited,self.records,source,event.message_id)
+      if number:
+        await self.queue_analysis(source,number)
 
   async def on_raw_message_delete(self, event):
     await self.mark_missing(event, [event.message_id])
@@ -368,6 +383,22 @@ class RecordClient(discord.Client):
       return "無法操作。"
     if text == "備份":
       return await self.backup()
+    if text=="AI測試":
+      try:
+        return await llm.probe()
+      except llm.LLMError as error:
+        return str(error)
+    if text.startswith(("AI狀態","啟用AI","確認啟用AI","停用AI")):
+      command, _, name = text.partition(" ")
+      name = name.strip().lstrip("#")
+      now = asyncio.get_running_loop().time()
+      if command=="啟用AI" and name in ai_queue.CHANNELS:
+        self.ai_confirmations[name] = now + 300
+      elif command=="確認啟用AI" and self.ai_confirmations.pop(name,0) <= now:
+        return "尚未確認資料範圍或已逾時。請先輸入「啟用AI 想法」或「啟用AI 學習」。"
+      elif command=="停用AI":
+        self.ai_confirmations.pop(name,None)
+      return await asyncio.to_thread(ai_admin.manage,self.records,source,text)
     if text in ("狀態", "事件") or text.startswith("事件 "):
       return await asyncio.to_thread(self.health.report, text)
     async with self.records.lock, self.delivery_lock:
@@ -389,7 +420,37 @@ class RecordClient(discord.Client):
           answer += f"尚有 {remaining} 個附件未清理，請輸入「重試清理」。"
       return answer
 
+  async def queue_analysis(self, source, number, *, retry=False):
+    def authorized():
+      channel = self.get_channel(source.channel_id)
+      return (self.user and isinstance(channel, discord.TextChannel)
+              and channel.guild.id == source.guild_id and channel.id == source.channel_id
+              and private_channel(channel, source, self.user.id))
+
+    async def notify(text, prompt=None, job=None):
+      if not authorized():
+        raise PermissionError
+      channel = self.get_channel(source.channel_id)
+      mentions = discord.AllowedMentions.none()
+      if prompt is None:
+        return await channel.send(text, allowed_mentions=mentions, suppress_embeds=True)
+      view = None
+      if job:
+        data = await asyncio.to_thread(knowledge.operate,self.records,source,job,prompt.id)
+        view = knowledge_ui.answer_view(source.channel_id,job,data)
+        if data[5]=="ideas" and data[2]:
+          text += "\n相似想法｜"+"、".join(f"#{n} {words}" for _,n,words,_ in data[2][:3])
+      if not authorized():
+        raise PermissionError
+      await prompt.edit(content=text[:900], allowed_mentions=mentions,view=view)
+      if len(text) > 900:
+        await self.reply_private(channel, source, text[900:])
+
+    await self.ai.submit(source, number, notify, authorized, retry=retry)
+
   async def on_message(self, message: discord.Message):
+    if isinstance(message.channel,discord.Thread):
+      return await knowledge_ui.thread_message(self,message)
     source = Source(
       user_id=message.author.id,
       guild_id=message.guild.id if message.guild else None,
@@ -445,11 +506,29 @@ class RecordClient(discord.Client):
       if not private:
         print("查詢頻道未通過私人權限檢查，已停止查詢。")
         return
+      if text.split(" ",1)[0]=="知識圖譜":
+        image = await asyncio.to_thread(insights.graph,self.records,source,text,self.health.clock())
+        if not image:
+          return await self.reply_private(message.channel,source,"尚無符合條件的標籤。")
+        if private_channel(message.channel,source,self.user.id):
+          await message.channel.send("知識圖譜",file=discord.File(image,filename="knowledge.png"))
+        return
+      if text in ("學習狀態","開始複習","隨機測驗","查看弱項"):
+        result = await asyncio.to_thread(study.cards,self.records,source,self.health.clock(),text)
+        return await self.reply_private(message.channel,source,*knowledge_ui.card_view(source.channel_id,result))
       async with self.write_lock:
-        answer = await asyncio.to_thread(self.search.query, source, message.content)
+        answer = await asyncio.to_thread(self.search.query, source, message.content,message.id)
       await self.reply_private(message.channel, source, answer)
       return
     if route.purpose not in (Purpose.RECORD, Purpose.DISCUSSION):
+      return
+    ai_channel = private and route.name in ai_queue.CHANNELS
+    if ai_channel and text.startswith("AI重試 ") and not message.attachments:
+      value = text[5:].strip()
+      if value.isascii() and value.isdecimal() and len(value) <= 18:
+        await self.queue_analysis(source, int(value), retry=True)
+      else:
+        await self.reply_private(message.channel, source, "請輸入 AI重試 加上記錄編號。")
       return
     if not message.content and not message.attachments:
       return
@@ -480,6 +559,8 @@ class RecordClient(discord.Client):
       if hint:
         tracked = route.name == "生活" and bool(summary and summary.startswith("已記錄"))
         await self.reply_private(message.channel, source, hint, navigation.shortcuts(source, number, tracked))
+      if ai_channel and ai_queue.eligible(text):
+        await self.queue_analysis(source, number)
 
   async def on_error(self, event_method, *args, **kwargs):
     import sys

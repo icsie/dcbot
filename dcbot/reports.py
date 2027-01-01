@@ -6,6 +6,7 @@ import re
 from .rules import decode_rule, evaluate, history, phase_for
 from .tracking import difference
 from .channel_tracking import overdue
+from .insights import review
 
 
 KINDS = ("每日總覽", "週報", "月報")
@@ -102,13 +103,15 @@ def render(db, kind, now):
     for label, items in groups.items():
       lines.extend(section(label, items))
   else:
-    if not (completed or pending or forecasts):
+    knowledge = review(db, start, end, now)
+    if not (completed or pending or forecasts or knowledge):
       return ""
     cutoff = f" {now:%H:%M}" if kind == "週報" else ""
     lines = [f"**{kind}｜{start} 至 {end}{cutoff}**", f"完成合計 {total} 次"]
     lines.extend(section("完成明細", completed))
     lines.extend(section("截至期末未完成", pending or ["無"]))
     lines.extend(section(f"下期預告｜{upcoming} 至 {until}", forecasts or ["無"]))
+    lines.extend(knowledge)
   return "\n".join(lines)
 
 

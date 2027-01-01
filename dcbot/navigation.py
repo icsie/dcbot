@@ -9,6 +9,7 @@ from .routing import Purpose
 
 PANEL = "**dcbot 快速操作**\n選擇功能查看個人資料。需要協助可在任一私人頻道輸入 help。"
 QUICK = {
+  "ai": "AI 管理",
   "today": "今日總覽", "todos": "待辦清單", "rules": "生活規則",
   "tracking": "追蹤狀態", "pending": "待確認", "home": "操作說明",
   "week": "週報", "month": "月報", "status": "系統狀態",
@@ -19,11 +20,11 @@ ADMIN = {
 }
 
 
-async def reply(interaction, text, view=None):
+async def reply(interaction, text, view=None, *, deferred=False):
   # 保留完整原文。分段避免超過 Discord 長度限制。
   chunks = [text[i:i+900] for i in range(0, len(text), 900)] or ["沒有內容。"]
   for i, chunk in enumerate(chunks):
-    send = interaction.response.send_message if i == 0 else interaction.followup.send
+    send = interaction.response.send_message if i == 0 and not deferred else interaction.followup.send
     options = dict(ephemeral=True, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
     if i == len(chunks)-1 and view is not None:
       options["view"] = view
@@ -141,6 +142,18 @@ async def navigate(interaction, source, action, key=None):
     return await reply(interaction, "請在私人 #管理 使用這個功能。")
   if action == "panel":
     return await reply(interaction, PANEL, panel(client))
+  if action=="ai":
+    menu = Menu(source.channel_id).link("測試服務","probe")
+    for name in ("想法","學習"):
+      menu.link("啟用"+name,"enable",name).link("停用"+name,"disable",name)
+    return await reply(interaction,await client.manage_records(source,"AI狀態"),menu)
+  if action=="probe":
+    await interaction.response.defer(ephemeral=True,thinking=True)
+    return await reply(interaction,await client.manage_records(source,"AI測試"),deferred=True)
+  if action in ("enable","disable","accept"):
+    cmd = {"enable":"啟用AI","disable":"停用AI","accept":"確認啟用AI"}[action]
+    menu = Menu(source.channel_id).link("確認啟用","accept",key) if action=="enable" else None
+    return await reply(interaction,await client.manage_records(source,cmd+" "+key),menu)
   if action == "todos":
     return await reply(interaction, await asyncio.to_thread(todo_list, client))
   if action in ADMIN:

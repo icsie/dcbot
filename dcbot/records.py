@@ -54,6 +54,9 @@ class Records:
         raise StorageError("來源不一致。")
       number = record["id"]
       if result.rowcount:
+        if route.name in ("學習","想法") and content.lstrip().lower().startswith("!noai"):
+          from .ai_admin import mark_skip
+          mark_skip(db,number)
         for position, file in enumerate(files, 1):
           db.execute("""
             INSERT INTO attachment(record_id, source_id, position, filename, media_type, size)

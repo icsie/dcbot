@@ -26,6 +26,15 @@ class Changes:
         RETURNING id,created_utc
       """, (content, stamp, str(source.user_id), str(source.channel_id),
             str(message_id), stamp)).fetchone()
+      if updated:
+        db.execute("UPDATE llm_response SET state='stale' WHERE record_id=? AND state='ready'",
+                   (updated["id"],))
+        if route.name in ("學習","想法") and content.lstrip().lower().startswith("!noai"):
+          from .ai_admin import mark_skip
+          mark_skip(db,updated["id"])
+        db.execute("""UPDATE discussion SET closed_utc=CURRENT_TIMESTAMP WHERE id IN
+          (SELECT discussion_id FROM discussion_message WHERE message_id LIKE ?)""",
+          (f"ref:%:{updated['id']}",))
       if updated and route.purpose == Purpose.RECORD and route.name in CHANNELS and not matches(route.name, content):
         db.execute("DELETE FROM channel_item WHERE record_id=?", (updated["id"],))
       if updated and route.name == "生活" and (private or db.execute(
@@ -107,6 +116,9 @@ class Changes:
 
   @staticmethod
   def _remove(db, number, message_id):
+    db.execute("DELETE FROM todo_event WHERE message LIKE ?", (f"tag:{number}:%",))
+    db.execute("""DELETE FROM discussion WHERE id IN
+      (SELECT discussion_id FROM discussion_message WHERE message_id LIKE ?)""",(f"ref:%:{number}",))
     task = db.execute("SELECT id FROM todo WHERE record_id=?", (number,)).fetchone()
     if task:
       args = (task["id"],)

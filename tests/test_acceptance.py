@@ -1,5 +1,6 @@
 """使用合成事件、模擬時間與隔離資料夾，禁止網路連線。"""
 
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta
 import os
@@ -18,6 +19,7 @@ from dcbot.backup import restore
 from dcbot.config import load_settings
 from dcbot.discord_adapter import RecordClient, ReminderView, LifeView, TrackingView
 from dcbot import life_notices
+from dcbot import analysis, llm
 from dcbot.routing import Source
 from dcbot.storage import initialize_database
 
@@ -58,6 +60,114 @@ class AcceptanceTests(unittest.IsolatedAsyncioTestCase):
                               created_at=self.now, reference=None)
     await self.client.on_message(message)
     return "".join(call.args[0] for call in self.channel.send.await_args_list)
+
+  def ai_sql(self, query):
+    with self.client.records._session(self.client.admin_source, write=True) as (db, _):
+      return [tuple(row) for row in db.execute(query)]
+
+  def enable_analysis(self):
+    self.ai_sql("UPDATE llm_setting SET enabled=1")
+    self.enterContext(patch.object(self.client, "get_channel", return_value=self.channel))
+    self.progress = SimpleNamespace(id=987, edit=AsyncMock())
+    self.channel.send.return_value = self.progress
+    return self.enterContext(patch.object(analysis, "analyze"))
+
+  async def test_K05_capacity(self):
+    model = self.enable_analysis()
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow(*args):
+      started.set()
+      await gate.wait()
+      return analysis.Analysis("完成", ("Python",))
+
+    model.side_effect = slow
+    self.client.ai.capacity = 2
+    async with asyncio.timeout(10):
+      await self.post("ideas", 1, "合成想法")
+      await started.wait()
+      self.channel.send.return_value = SimpleNamespace(id=988, edit=AsyncMock())
+      await self.post("ideas", 2, "第二筆")
+      self.assertIn("佇列已滿", await self.post("ideas", 3, "第三筆"))
+      self.assertIn("第三筆", await self.post("search", 4, "原文 3"))
+      self.assertIn("備份成功", await self.client.backup())
+      await self.post("todos", 5, "詢問里程")
+      await self.post("todos", 6, "3")
+      self.now += timedelta(days=3)
+      self.channel.id = self.s.channels["reminders"]
+      await self.client.dispatch_due()
+      self.assertIn("詢問里程", self.channel.send.await_args.args[0])
+      self.assertEqual(model.await_count, 1)
+      self.channel.id = self.s.channels["ideas"]
+      gate.set()
+      await asyncio.gather(*self.client.ai.tasks)
+    self.assertEqual(self.ai_sql("SELECT state FROM llm_response ORDER BY id"),
+                     [("ready",), ("ready",), ("failed",)])
+    self.assertEqual(self.ai_sql("SELECT suggestion_count,click_count FROM tag"), [(2, 0)])
+
+  async def test_K05_retry(self):
+    model = self.enable_analysis()
+    model.side_effect = [llm.LLMError("服務逾時"), analysis.Analysis("成功")]
+    await self.post("study", 1, "學習")
+    await asyncio.gather(*self.client.ai.tasks)
+    self.assertIn("AI重試 1", self.progress.edit.await_args.kwargs["content"])
+    self.channel.send.return_value = SimpleNamespace(id=989, edit=AsyncMock())
+    await self.post("ideas", 2, "AI重試 1")
+    await self.post("study", 3, "AI重試 1")
+    await asyncio.gather(*self.client.ai.tasks)
+    await self.post("study", 4, "AI重試 1")
+    self.assertEqual(model.await_count, 2)
+    self.assertEqual(self.ai_sql("SELECT state,version FROM llm_response ORDER BY id"),
+                     [("failed", 1), ("ready", 2)])
+
+  async def test_K05_stale(self):
+    model = self.enable_analysis()
+    for n, (change, expected) in enumerate([
+      ("UPDATE record SET edited_utc='new'", "stale"),
+      ("UPDATE record SET source_state='pending'", "cancelled"),
+      ("UPDATE llm_setting SET enabled=0", "cancelled"),
+    ], 1):
+      async def during(*args):
+        self.ai_sql(change)
+        return analysis.Analysis("舊回答", ("舊詞",))
+      model.side_effect = during
+      self.progress.id += 1
+      await self.post("ideas", n, "舊內容")
+      await asyncio.gather(*self.client.ai.tasks)
+      self.assertEqual(self.ai_sql("SELECT state,answer FROM llm_response ORDER BY id DESC LIMIT 1"),
+                       [(expected, None)])
+    self.assertFalse(self.ai_sql("SELECT * FROM tag"))
+
+  async def test_K05_delivery(self):
+    model = self.enable_analysis()
+    model.return_value = analysis.Analysis("合成回答")
+    self.progress.edit.side_effect = OSError("合成傳送失敗")
+    await self.post("study", 1, "合成")
+    await asyncio.gather(*self.client.ai.tasks)
+    self.assertEqual(self.ai_sql("SELECT state,error_code,answer FROM llm_response"),
+                     [("failed", "delivery", "合成回答")])
+    self.progress.id += 1
+    self.progress.edit.side_effect = None
+    await self.post("study", 2, "AI重試 1")
+    await asyncio.gather(*self.client.ai.tasks)
+    self.assertEqual(self.ai_sql("SELECT state,error_code FROM llm_response WHERE version=2"),
+                     [("ready", None)])
+
+  async def test_K05_restart(self):
+    model = self.enable_analysis()
+    started = asyncio.Event()
+    async def block(*args):
+      started.set()
+      await asyncio.Event().wait()
+    model.side_effect = block
+    await self.post("study", 1, "合成")
+    await asyncio.wait_for(started.wait(), 3)
+    await self.client.ai.close()
+    self.assertEqual(self.client.ai.recover(), 0)
+    self.assertEqual(self.ai_sql("SELECT state,error_code FROM llm_response"),
+                     [("failed", "interrupted")])
+    self.progress.edit.assert_not_awaited()
 
   async def press(self, label, message_id, user):
     interaction = SimpleNamespace(client=self.client, user=user, guild_id=self.guild.id,

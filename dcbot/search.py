@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from .tracking import tracking_query
 from .routing import Purpose, ROUTES
 from .storage import StorageError
+from . import knowledge
 
 
 CATEGORIES = {route.category for route in ROUTES.values() if route.category}
@@ -95,7 +96,7 @@ class Search:
       return (f"#{number} {row['category'] or '未分類'}｜建議標籤：{tags}｜相關 {count} 筆。"
               f"在查詢頻道輸入「相關 {number}」或「標籤 {number} 詞一 詞二」。")
 
-  def query(self, source, text):
+  def query(self, source, text, event=None):
     editing = text.lstrip().startswith(("標籤", "分類"))
     with self.records._session(source, write=editing) as (db, route):
       if route.purpose != Purpose.SEARCH:
@@ -103,6 +104,9 @@ class Search:
       text = text.strip()
       if not text:
         return "請輸入關鍵字。"
+      answer = knowledge.stats(db, text, self.clock(), self.records.router)
+      if answer is not None:
+        return answer
       if not text.startswith(("搜尋 ", "標籤 ", "分類 ", "相關 ", "原文 ")):
         answer = tracking_query(db, text, self.clock())
         if answer is not None:
@@ -131,9 +135,12 @@ class Search:
         tags = (arg or "").split()
         if not 1 <= len(tags) <= 10 or any(len(t) > 32 for t in tags):
           return "請用空格分隔 1 到 10 個標籤，每個最多 32 字。"
-        db.execute("DELETE FROM record_tag WHERE record_id=?", (row["id"],))
-        db.executemany("INSERT OR IGNORE INTO record_tag VALUES (?, ?)",
-                       [(row["id"], t) for t in tags])
+        if row["source_state"] == "pending":
+          return "待確認刪除，暫停修改。"
+        try:
+          knowledge.change_tags(db, row["id"], tags, "replace", event, self.clock())
+        except knowledge.Invalid as error:
+          return str(error)
         return f"#{number} 標籤已更新，相關 {len(related(data.values(), dict(row, tags=tags)))} 筆。"
       match = re.fullmatch(r"第([0-9]{1,9})頁\s+(.+)", text)
       index, key = (int(match[1]), match[2]) if match else (1, text.removeprefix("搜尋 "))
