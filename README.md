@@ -4,6 +4,8 @@
 
 [日常操作](tips.md) · [排錯手冊](TROUBLESHOOTING.md) · [驗收清單](ACCEPTANCE.md)
 
+[v1.5 Docker 部署指南](DEPLOYMENT.md) · 下方為 Windows 開發與啟動方式。正式與開發環境不可同時使用同一個 Bot。
+
 ## 日常啟動
 
 在專案根目錄執行 PowerShell。只啟動一份，停止時按 Ctrl+C。

@@ -610,10 +610,16 @@ class RecordClient(discord.Client):
     await asyncio.to_thread(self.health.error, event_method, type(sys.exception()).__name__)
 
 
-async def connect(settings: Settings):
+async def connect(settings: Settings, *, monitor=None):
   try:
     async with RecordClient(settings) as client:
-      await client.start(settings.token)
+      watcher = asyncio.create_task(monitor(client)) if monitor else None
+      try:
+        await client.start(settings.token)
+      finally:
+        if watcher:
+          watcher.cancel()
+          await asyncio.gather(watcher,return_exceptions=True)
   except discord.LoginFailure:
     raise SystemExit("Discord 登入失敗，請檢查 DISCORD_TOKEN。") from None
   except discord.PrivilegedIntentsRequired:

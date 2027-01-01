@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!requirements.txt
+!dcbot/
+dcbot/**
+!dcbot/*.py

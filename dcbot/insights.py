@@ -67,12 +67,21 @@ def graph(records, source, text, now):
   return draw(nodes, scores, edges, colors)
 
 
+def graph_fonts():
+  from PIL import ImageFont
+  try:
+    return ImageFont.truetype("msjh.ttc",24),ImageFont.truetype("msjhbd.ttc",40)
+  except OSError:
+    folder = "/usr/share/fonts/opentype/noto/NotoSansCJK-"
+    return (ImageFont.truetype(folder+"Regular.ttc",24,index=3),
+            ImageFont.truetype(folder+"Bold.ttc",40,index=3))
+
+
 def draw(nodes, scores, edges, colors):
-  from PIL import Image, ImageDraw, ImageFont
+  from PIL import Image, ImageDraw
   image = Image.new("RGB",(1800,1450),"#101c30")
   pen = ImageDraw.Draw(image)
-  font = ImageFont.truetype("msjh.ttc",24)
-  title = ImageFont.truetype("msjhbd.ttc",40)
+  font,title = graph_fonts()
   palette = {"想法":"#62debc","學習":"#83baff","生活":"#ffbd77","工作":"#cfabff","收藏":"#fa98be","其他":"#bac6d8"}
   pen.text((60,36),"知識圖譜",font=title)
   pen.text((310,52),"圓越大，選取越多    ·    線越粗、距離越近，共同記錄越多",font=font)

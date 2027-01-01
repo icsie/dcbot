@@ -1,0 +1,26 @@
+# Replace /share/Container/dcbot and UID:GID with your NAS settings.
+services:
+  bot:
+    image: dcbot:1.5.0
+    pull_policy: never
+    restart: unless-stopped
+    user: "10001:10001"
+    stop_grace_period: 60s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      LLM_LOCAL_ADDRESS: ""
+      LLM_CA_FILE: /app/private/llmapi-ca.crt
+    volumes:
+      - /share/Container/dcbot/private:/app/private:ro
+      - /share/Container/dcbot/data:/app/data
+      - /share/Container/dcbot/backups:/app/backups
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

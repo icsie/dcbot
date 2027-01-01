@@ -49,3 +49,6 @@ dist/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Local deployment package
+/dcbot-*.tar.gz
