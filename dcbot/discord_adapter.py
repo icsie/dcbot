@@ -1,6 +1,7 @@
 """Discord 事件入口與本機收存狀態。"""
 
 import asyncio
+from weakref import WeakSet
 import re
 from datetime import datetime
 from time import perf_counter
@@ -161,6 +162,7 @@ class RecordClient(discord.Client):
     self.ai = ai_queue.AnalysisQueue(self.records, self.admin_source, self.health)
     self.channels = settings.channels
     self.knowledge_lock = asyncio.Lock()
+    self.open_listings = WeakSet()
     self.dialog_lock = asyncio.Lock()
     self.ai_confirmations = {}
     self.search_source = Source(settings.owner_id, settings.guild_id,
@@ -401,8 +403,7 @@ class RecordClient(discord.Client):
     view = (navigation.deletion_menu(self.admin_source, pending[0]) if len(pending) == 1 else
             navigation.Menu(self.admin_source.channel_id).link("待確認清單", "pending"))
     await self.reply_private(channel, self.admin_source,
-      f"Discord 原訊息已刪除，地端記錄 {numbers} 仍保留。請先在查詢頻道用「原文 編號」核對。"
-      "在此輸入「保留 編號」或「確認刪除 編號」。確認後會清除附件、標籤、待辦與歷史。", view)
+      f"Discord 原訊息已刪除，地端記錄 {numbers} 仍保留。請用下方按鈕核對、保留或確認永久刪除。", view)
 
   async def manage_records(self, source, text):
     route = self.router.resolve(source)
@@ -447,7 +448,7 @@ class RecordClient(discord.Client):
           answer += f"尚有 {remaining} 個附件未清理，請輸入「重試清理」。"
       return answer
 
-  async def queue_analysis(self, source, number, *, retry=False):
+  async def queue_analysis(self, source, number, *, retry=False, quiet=False):
     def authorized():
       channel = self.get_channel(source.channel_id)
       return (self.user and isinstance(channel, discord.TextChannel)
@@ -459,9 +460,11 @@ class RecordClient(discord.Client):
         raise PermissionError
       channel = self.get_channel(source.channel_id)
       mentions = discord.AllowedMentions.none()
-      if prompt is None:
-        return await channel.send(text, allowed_mentions=mentions, suppress_embeds=True)
       view = None
+      if "輸入 AI " in text and "分析中" not in text:
+        view = navigation.Menu(source.channel_id).link("重試","retry",number)
+      if prompt is None:
+        return await channel.send(text, allowed_mentions=mentions, suppress_embeds=True,view=view)
       if job:
         data = await asyncio.to_thread(knowledge.operate,self.records,source,job,prompt.id)
         view = knowledge_ui.answer_view(source.channel_id,job,data)
@@ -473,7 +476,7 @@ class RecordClient(discord.Client):
       if len(text) > 900:
         await self.reply_private(channel, source, text[900:])
 
-    await self.ai.submit(source, number, notify, authorized, retry=retry)
+    return await self.ai.submit(source, number, notify, authorized, retry=retry, quiet=quiet)
 
   async def on_message(self, message: discord.Message):
     if isinstance(message.channel,discord.Thread):
@@ -492,11 +495,15 @@ class RecordClient(discord.Client):
     private = self.user and private_channel(message.channel, source, self.user.id)
     text = message.content.strip()
     if not getattr(message, "attachments", ()):
-      listing = re.fullmatch(r"(?:清單|/list)(?:\s+([1-9][0-9]{0,5}))?",text)
-      if listing:
+      listing = re.fullmatch(r"(清單|/list|記錄)(?:\s+([1-9][0-9]{0,17}))?",text)
+      if listing and (listing[1]!="記錄" or listing[2]):
         if private:
-          await list_ui.show(self,source,message.channel,int(listing[1] or 1))
+          page = int(listing[2] or 1) if listing[1]=="清單" else 1
+          number = int(listing[2]) if listing[2] and listing[1]!="清單" else None
+          await list_ui.show(self,source,message.channel,page,record=number)
         return
+      if private and (text.startswith("/list ") or re.fullmatch(r"記錄\s+[-0-9]+",text)):
+        return await self.reply_private(message.channel,source,"編號請填正整數，例如 /list 33。翻頁請用清單 2。")
     topic = guide.request(text) if not getattr(message, "attachments", ()) else None
     if topic is not None:
       if private:
@@ -551,19 +558,16 @@ class RecordClient(discord.Client):
       if text in ("學習狀態","開始複習","隨機測驗","查看弱項"):
         result = await asyncio.to_thread(study.cards,self.records,source,self.health.clock(),text)
         return await self.reply_private(message.channel,source,*knowledge_ui.card_view(source.channel_id,result))
-      async with self.write_lock:
-        answer = await asyncio.to_thread(self.search.query, source, message.content,message.id)
-      await self.reply_private(message.channel, source, answer)
-      return
+      return await list_ui.query(self,source,message.channel,message.content,event=message.id)
     if route.purpose not in (Purpose.RECORD, Purpose.DISCUSSION):
       return
     ai_channel = private and route.name in ai_queue.CHANNELS
-    if ai_channel and text.startswith("AI重試 ") and not message.attachments:
-      value = text[5:].strip()
-      if value.isascii() and value.isdecimal() and len(value) <= 18:
-        await self.queue_analysis(source, int(value), retry=True)
+    retry = re.fullmatch(r"AI(?:重試)?\s+([0-9]+)",text)
+    if ai_channel and not message.attachments and (retry or text.startswith("AI重試 ")):
+      if retry and len(retry[1])<=18 and int(retry[1]):
+        await self.queue_analysis(source,int(retry[1]),retry=True)
       else:
-        await self.reply_private(message.channel, source, "請輸入 AI重試 加上記錄編號。")
+        await self.reply_private(message.channel,source,"請輸入 AI 加上記錄編號，例如 AI 33。")
       return
     if not message.content and not message.attachments:
       return

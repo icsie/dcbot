@@ -1,13 +1,23 @@
 """私人空間內的字面搜尋、分類與關聯提示。"""
 
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .tracking import tracking_query
 from .routing import Purpose, ROUTES
 from .storage import StorageError
-from . import knowledge
+from . import knowledge, recent
+
+
+@dataclass(frozen=True)
+class Results:
+  keyword: str
+  index: int
+  total: int
+  rows: list
+  info: str = ''
 
 
 CATEGORIES = {route.category for route in ROUTES.values() if route.category}
@@ -96,7 +106,7 @@ class Search:
       return (f"#{number} {row['category'] or '未分類'}｜建議標籤：{tags}｜相關 {count} 筆。"
               f"在查詢頻道輸入「相關 {number}」或「標籤 {number} 詞一 詞二」。")
 
-  def query(self, source, text, event=None):
+  def query(self, source, text, event=None, *, interactive=False, page_number=None, filters=None):
     editing = text.lstrip().startswith(("標籤", "分類"))
     with self.records._session(source, write=editing) as (db, route):
       if route.purpose != Purpose.SEARCH:
@@ -105,6 +115,11 @@ class Search:
       if not text:
         return "請輸入關鍵字。"
       answer = knowledge.stats(db, text, self.clock(), self.records.router)
+      if interactive and answer and text.startswith("標籤 "):
+        tag = " ".join(text[3:].split()).casefold()
+        found = [r for r in self._rows(db,source).values() if tag in (t.casefold() for t in r["tags"])]
+        if found:
+          return self.results(db,source,found,text,page_number or 1,filters,answer)
       if answer is not None:
         return answer
       if not text.startswith(("搜尋 ", "標籤 ", "分類 ", "相關 ", "原文 ")):
@@ -120,7 +135,10 @@ class Search:
           return "找不到記錄。"
         if command == "相關":
           index = int(arg) if arg and arg.isdecimal() and len(arg) < 10 else 1
-          return page(related(data.values(), row), index)
+          found = related(data.values(),row)
+          if interactive:
+            return self.results(db,source,found,text,page_number or index,filters)
+          return page(found,index)
         if command == "原文":
           tags = "、".join(row["tags"]) or "無"
           return (f"#{number} <#{row['channel_id']}> {row['created_utc']} "
@@ -148,4 +166,29 @@ class Search:
         key.casefold() in value.casefold() for value in
         [r["content"], r["files"], r["category"] or "", *r["tags"]]
       )]
-      return page(found, index)
+      if not interactive:
+        return page(found, index)
+      return self.results(db,source,found,key,page_number or index,filters)
+
+  def results(self,db,source,found,key,index,filters,info=""):
+    if filters:
+      channel,start,end,tag = filters
+      def matches(r):
+        day = datetime.fromisoformat(r["created_utc"]).astimezone(self.clock().tzinfo).date()
+        return ((not channel or str(channel)==r["channel_id"]) and
+                (not start or day>=start) and (not end or day<=end) and
+                (not tag or tag.casefold() in (v.casefold() for v in r["tags"])))
+      found = [r for r in found if matches(r)]
+    if not found:
+      return "找到 0 筆記錄。"
+    found = [r for r in found if r["source_state"] != "pending"]
+    if not found:
+      return "符合的記錄都在待確認清單，請到 #管理 輸入「待確認」。"
+    size = recent.PAGE_SIZE
+    pages = (len(found)+size-1)//size
+    if not 1 <= index <= pages:
+      return f"請選擇第 1 至 {pages} 頁。"
+    offset = (index-1)*size
+    rows = [recent.record_item(db, dict(r,filename=r["files"]), source, self.records)
+            for r in found[offset:offset+size+1]]
+    return Results(key,index,len(found),rows,info)

@@ -54,7 +54,7 @@ class Changes:
         AND source_state!='pending'""", (item["id"],str(source.user_id))).fetchone()
       if not row or any(row[k]!=item[k] for k in
                         ("channel_id","message_id","edited_utc","source_state","content")):
-        return "記錄已變更或不存在，請重新整理清單。"
+        return "記錄已變更或不存在，請用 /list 或 /search 重開。"
       if route.purpose != Purpose.SEARCH and str(source.channel_id)!=row["channel_id"]:
         return "無法操作此記錄。"
       origin = self.records.router.by_id.get(int(row["channel_id"]))

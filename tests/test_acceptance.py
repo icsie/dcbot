@@ -59,7 +59,9 @@ class AcceptanceTests(unittest.IsolatedAsyncioTestCase):
                               content=content, id=number, webhook_id=None, attachments=files,
                               created_at=self.now, reference=None)
     await self.client.on_message(message)
-    return "".join(call.args[0] for call in self.channel.send.await_args_list)
+    return "".join(call.args[0] if call.args else "".join(
+      part.content for part in call.kwargs["view"].children if isinstance(part,discord.ui.TextDisplay)
+    ) for call in self.channel.send.await_args_list)
 
   def ai_sql(self, query):
     with self.client.records._session(self.client.admin_source, write=True) as (db, _):
@@ -111,9 +113,10 @@ class AcceptanceTests(unittest.IsolatedAsyncioTestCase):
     model.side_effect = [llm.LLMError("服務逾時"), analysis.Analysis("成功")]
     await self.post("study", 1, "學習")
     await asyncio.gather(*self.client.ai.tasks)
-    self.assertIn("AI重試 1", self.progress.edit.await_args.kwargs["content"])
+    self.assertEqual(self.progress.edit.await_args.kwargs["view"].children[0].label,"重試")
+    self.assertIn("AI 1", self.progress.edit.await_args.kwargs["content"])
     self.channel.send.return_value = SimpleNamespace(id=989, edit=AsyncMock())
-    await self.post("ideas", 2, "AI重試 1")
+    await self.post("ideas", 2, "AI 1")
     await self.post("study", 3, "AI重試 1")
     await asyncio.gather(*self.client.ai.tasks)
     await self.post("study", 4, "AI重試 1")

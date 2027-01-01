@@ -128,6 +128,7 @@ class RuleAdmin:
   def __init__(self, path, source):
     self.path = path
     self.source = source
+    self.starts = None
     self.pending = None
 
   def command(self, source, text, now):
@@ -168,7 +169,7 @@ class RuleAdmin:
     if current != row:
       return "設定已變更，請重新預覽。"
     if not row:
-      key = add_rule(db, subject, name, now.date(), rule)
+      key = add_rule(db, subject, name, self.starts or now.date(), rule)
       answer = f"已新增規則 #{key:03} {subject}／{name}"
       if rule.daily:
         row = db.execute("SELECT * FROM life_rule WHERE id=?", (key,)).fetchone()

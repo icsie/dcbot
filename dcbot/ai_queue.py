@@ -46,26 +46,31 @@ class AnalysisQueue:
   def _reserve(self, source, number, retry, busy):
     with self.records._session(source, write=True) as (db, route):
       key = CHANNELS.get(route.name)
-      if db.execute("SELECT 1 FROM llm_response WHERE record_id=? AND error_code='optout'",
-                    (number,)).fetchone():
-        return None
       row = db.execute("""SELECT content,edited_utc FROM record WHERE id=? AND space_id=1
         AND author_id=? AND channel_id=? AND source_state!='pending' AND kind='RECORD'""",
         (number, str(source.user_id), str(source.channel_id))).fetchone()
-      if not row or not eligible(row["content"]) or not db.execute(
-          "SELECT 1 FROM llm_setting WHERE channel=? AND enabled=1", (key,)).fetchone():
-        return None
-      last = db.execute("""SELECT version,state,source_edited_utc FROM llm_response
+      if not row:
+        return f"本頻道找不到可分析的記錄 #{number}，請用 /list {number} 核對來源。"
+      if not eligible(row["content"]) or db.execute(
+          "SELECT 1 FROM llm_response WHERE record_id=? AND error_code='optout'",(number,)).fetchone():
+        return f"#{number} 已略過 AI 或沒有可分析的文字。"
+      if not db.execute("SELECT 1 FROM llm_setting WHERE channel=? AND enabled=1",(key,)).fetchone():
+        return f"#{route.name} 尚未啟用 AI。請在 #管理 輸入「啟用AI {route.name}」。"
+      last = db.execute("""SELECT version,state,source_edited_utc,message_id FROM llm_response
         WHERE record_id=? ORDER BY version DESC LIMIT 1""", (number,)).fetchone()
       same = last and last["source_edited_utc"] == row["edited_utc"]
       if isinstance(retry, tuple):
         if not same or last["state"] != "ready" or last["version"] != retry[0]:
           return None
-      elif retry:
-        if not same or last["state"] != "failed":
-          return None
       elif same:
-        return None
+        if last["state"]=="ready":
+          link = (f"https://discord.com/channels/{source.guild_id}/{source.channel_id}/{last['message_id']}"
+                  if last["message_id"] else "")
+          return f"#{number} 已分析，請到原回答選取標籤或按「重新生成」。{link}"
+        if last["state"] in ("running","queued"):
+          return f"#{number} 正在排隊或分析中，無需重複送出。"
+        if not retry or last["state"] not in ("failed","cancelled","stale"):
+          return None
       version = last["version"] + 1 if last else 1
       return db.execute("""INSERT INTO llm_response(record_id,version,source_edited_utc,
         model,state,error_code,finished_utc) VALUES(?,?,?,?,?,?,CASE WHEN ? THEN CURRENT_TIMESTAMP END)""",
@@ -103,7 +108,7 @@ class AnalysisQueue:
       if state not in ("cancelled", "stale"):
         return key, row["content"]
 
-  async def submit(self, source, number, notify, authorized, *, retry=False):
+  async def submit(self, source, number, notify, authorized, *, retry=False, quiet=False):
     if not authorized():
       return
     async with self.lock:
@@ -111,18 +116,24 @@ class AnalysisQueue:
         return
       busy = len(self.tasks) >= self.capacity
       job = await asyncio.to_thread(self._reserve, source, number, retry, busy)
-      if job and not busy:
+      if isinstance(job,int) and not busy:
         task = asyncio.create_task(self._run(source, number, job, notify, authorized))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
-        return
+        return f"#{number} 已排入 AI 分析。"
+    if isinstance(job,str):
+      if retry and not quiet:
+        await notify(job)
+      return job
     if job:
-      await notify(f"AI 佇列已滿，原文已保存。稍後輸入 AI重試 {number}")
+      text = f"AI 佇列已滿，原文已保存。稍後輸入 AI {number}"
+      await notify(text)
+      return text
     elif retry:
-      await notify("此頻道沒有可重試的該筆記錄，請確認編號及 AI 開關。")
+      await notify("此版本已失效，請查看最新回答。")
 
   async def _run(self, source, number, job, notify, authorized):
-    retry = f"輸入 AI重試 {number}"
+    retry = f"輸入 AI {number}"
     try:
       prompt = await notify(f"#{number} AI 分析中。若服務中斷，{retry}")
       async with self.slots:

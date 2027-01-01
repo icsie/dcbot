@@ -18,26 +18,23 @@ def create_tree(client):
       return await navigation.reply(interaction, "無法操作此頻道。")
     if action == "list":
       page,record = value
-      if record is not None and source!=client.search_source:
-        return await navigation.reply(interaction,"指定記錄編號請在 #查詢 使用 /list。")
-      return await list_ui.show(client,source,interaction.channel,page,interaction,record)
+      if record is not None and page is not None:
+        return await navigation.reply(interaction,"請選記錄編號或頁碼其中一項。")
+      return await list_ui.show(client,source,interaction.channel,page or 1,interaction,record)
     if action == "help":
       return await navigation.navigate(interaction, source, "topic", value)
     if action == "search":
-      if source != client.search_source:
-        return await navigation.reply(interaction, "請在私人 #查詢 使用 /search。")
       # 關鍵字永遠只查詢，不執行分類、標籤等寫入指令。
       key = value.strip()
       if not key:
         return await navigation.reply(interaction, "請輸入關鍵字。")
       text = key if key.endswith("狀態") and not any(c.isspace() for c in key) else "搜尋 " + key
-      answer = await asyncio.to_thread(client.search.query, source, text)
-      return await navigation.reply(interaction, answer)
-    if action == "rules" and value:
-      if source != client.admin_source:
-        return await navigation.reply(interaction, "請在私人 #管理 使用 /rules。")
-      answer = await client.manage_records(source, "查看規則 " + value)
-      return await navigation.reply(interaction, answer)
+      return await list_ui.query(client,source,interaction.channel,text,interaction)
+    if action in ("rules","status","today","week","month"):
+      command = navigation.ADMIN[action]
+      if action=="rules" and value:
+        command += " " + value
+      return await navigation.reply(interaction,await client.manage_records(client.admin_source,command))
     return await navigation.navigate(interaction, source, action, value)
 
   @tree.command(name="help", guild=guild, description="查看本頻道操作說明或查找指令")
@@ -46,26 +43,26 @@ def create_tree(client):
     await run(interaction, "help", topic)
 
   @tree.command(name="list", guild=guild, description="列出最近 10 筆並直接操作，管理頻道列出生活規則")
-  @app_commands.describe(page="頁碼，預設第 1 頁",record="只在查詢頻道使用，指定記錄編號")
-  async def list_command(interaction: discord.Interaction, page: app_commands.Range[int, 1, 999999] = 1,
-                         record: app_commands.Range[int, 1] = None):
+  @app_commands.describe(record="記錄編號，例如 33",page="翻頁時才填")
+  async def list_command(interaction: discord.Interaction, record: app_commands.Range[int, 1] = None,
+                         page: app_commands.Range[int, 1, 999999] = None):
     await run(interaction, "list", (page,record))
 
-  @tree.command(name="status", guild=guild, description="在管理頻道查看系統狀態")
+  @tree.command(name="status", guild=guild, description="查看系統狀態")
   async def system(interaction: discord.Interaction):
     await run(interaction, "status")
 
-  @tree.command(name="rules", guild=guild, description="在管理頻道查看生活規則")
+  @tree.command(name="rules", guild=guild, description="查看生活規則")
   @app_commands.describe(subject="選填，例如健身、汽車")
   async def rules(interaction: discord.Interaction, subject: str = ""):
     await run(interaction, "rules", subject)
 
-  @tree.command(name="search", guild=guild, description="在查詢頻道查找原文或追蹤狀態")
+  @tree.command(name="search", guild=guild, description="跨頻道搜尋記錄並修改、刪除，或查看追蹤狀態")
   @app_commands.describe(keyword="例如輪胎、健身狀態")
   async def search(interaction: discord.Interaction, keyword: str):
     await run(interaction, "search", keyword)
 
-  @tree.command(name="report", guild=guild, description="在管理頻道預覽報表")
+  @tree.command(name="report", guild=guild, description="預覽報表")
   @app_commands.describe(period="選擇報表期間")
   @app_commands.choices(period=[app_commands.Choice(name=label, value=key)
                                 for key, label in (("today", "每日總覽"), ("week", "週報"), ("month", "月報"))])

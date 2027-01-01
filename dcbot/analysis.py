@@ -80,3 +80,12 @@ async def analyze(channel: str, text: str) -> Analysis:
   if channel not in FOCUS:
     raise llm.LLMError("僅支援想法與學習頻道。")
   return parse_analysis(await llm.complete(text, system=llm.LANGUAGE + FOCUS[channel] + FORMAT))
+
+
+async def explore_tags(channel,content,selected,previous):
+  if channel not in FOCUS:
+    raise llm.LLMError("僅支援想法與學習頻道。")
+  request = json.dumps({"原文":content,"已選標籤":selected,"先前建議":previous},ensure_ascii=False)
+  prompt = ("根據原文和已選標籤，從不同面向找出值得深入探討的新關鍵字。"
+            "避開已選詞、先前建議及其同義詞。answer 用一兩句話說明新的關聯，沒有新詞時不要硬湊。")
+  return parse_analysis(await llm.complete(request,system=llm.LANGUAGE+prompt+FORMAT))

@@ -60,9 +60,28 @@ def _sdk():
   return openai, httpx2
 
 
-async def complete(question: str, *, system: str = SYSTEM) -> str:
+async def complete(question: str, *, system: str = SYSTEM, parts: int = 1) -> str:
+  """討論限定續答。只有服務回報長度截斷才追加請求。"""
+  messages = [{"role":"system","content":system},{"role":"user","content":question}]
+  chunks = []
+  for _ in range(parts):
+    try:
+      content,reason = await _part(messages)
+    except LLMError as error:
+      if not chunks:
+        raise
+      return "".join(chunks)+f"\n（續答失敗，已保留前段。{error}）"
+    chunks.append(content)
+    if reason!="length":
+      break
+    messages.extend([{"role":"assistant","content":content},
+                     {"role":"user","content":"從剛才截斷處直接接續回答，請勿重述前文。"}])
+  return "".join(chunks)
+
+
+async def _part(messages):
   """供後續佇列使用。失敗時拋出 LLMError，避免把錯誤當成回答。"""
-  if not question.strip():
+  if not messages[-1]['content'].strip():
     raise LLMError("請輸入問題。")
   url, key, model, context, local = await asyncio.to_thread(settings)
   openai, httpx2 = await asyncio.to_thread(_sdk)
@@ -77,7 +96,7 @@ async def complete(question: str, *, system: str = SYSTEM) -> str:
       ) as client:
         reply = await client.chat.completions.create(
           model=model,
-          messages=[{"role": "system", "content": system}, {"role": "user", "content": question}],
+          messages=messages,
         )
   except (TimeoutError, openai.APITimeoutError):
     raise LLMError("AI 服務回應逾時，請稍後再試。") from None
@@ -99,7 +118,7 @@ async def complete(question: str, *, system: str = SYSTEM) -> str:
     raise LLMError("AI 服務回應格式錯誤。") from None
   if not isinstance(content, str) or not content.strip():
     raise LLMError("（沒有回答）")
-  return content
+  return content,getattr(reply.choices[0],'finish_reason',None)
 
 
 async def ask(question: str) -> str:

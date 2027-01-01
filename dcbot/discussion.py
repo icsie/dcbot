@@ -1,10 +1,37 @@
 """私人討論串。只在明確確認後引用指定記錄。"""
 from datetime import UTC, datetime
 import json
+import re
 
 from .knowledge import Invalid, response, similar
 from .routing import Purpose
 from .ai_queue import CHANNELS, eligible
+
+
+def title(number, content, ordinal=1, answer=None):
+  """只用已保存文字。預覽、建立及舊討論列表共用。"""
+  heading = re.search(r"(?m)^(?:#{1,4}\s+|(?:標題|主題)[：:]\s*)(.{4,60})$",answer or "")
+  text = heading[1] if heading else content or ""
+  clean = re.sub(r"(?i)https?://\S+|<[^>]+>|\S*@\S+"," ",text)
+  clean = re.sub(r"(?is)(?:密碼|金鑰|token|secret|password|api[_ -]?key|私鑰).*","",clean)
+  clean = re.sub(r"[A-Za-z0-9_-]{20,}|\d{8,}","",clean)
+  parts = []
+  for part in re.split(r"[。！？!?\n]",clean):
+    part = re.sub(r"^(?:你好|您好|請問|請幫我|我想知道|想請教|請解釋|如何)[，, ]*",""," ".join(part.split()))
+    if part.strip(" #*-"):
+      parts.append(part.strip(" #*-"))
+  topic = next((p for p in parts if len(p)>=4),parts[0] if parts else "私人討論")[:24]
+  suffix = f" · {ordinal}" if ordinal>1 else ""
+  return f"#{number} {topic}{suffix}"
+
+
+def next_title(records,source,job):
+  with records._session(source) as (db,route):
+    row = response(db,source,job)
+    check(db,CHANNELS[route.name])
+    n = db.execute("""SELECT count(*) FROM discussion d JOIN llm_response a
+      ON d.response_id=a.id WHERE a.record_id=?""",(row["record_id"],)).fetchone()[0]
+    return title(row["record_id"],row["content"],n+1,row["answer"])
 
 
 def check(db, key):

@@ -108,6 +108,16 @@ class LLMTests(unittest.IsolatedAsyncioTestCase):
         parse_analysis(raw)
       self.assertNotIn("private", str(error.exception))
 
+  async def test_U29_discussion_length(self):
+    self.result["choices"][0]["finish_reason"] = "length"
+    self.assertEqual(await llm.complete("問題",parts=3),"測試回答"*3)
+    self.assertEqual(len(self.requests),3)
+    self.assertEqual(json.loads(self.requests[2].content)["messages"][-2]["content"],"測試回答")
+    self.assertEqual(await llm.complete("單次"),"測試回答")
+    self.result["choices"][0]["finish_reason"] = "stop"
+    self.assertEqual(await llm.complete("問題",parts=3),"測試回答")
+    self.assertEqual(len(self.requests),5)
+
   async def test_K02_success_and_probe(self):
     self.assertEqual(await llm.ask("合成問題"), "測試回答")
     request = self.requests[0]

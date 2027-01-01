@@ -70,6 +70,98 @@ class KnowledgeFlow(unittest.IsolatedAsyncioTestCase):
   def query(self,text):
     return self.client.search.query(self.src["search"],text)
 
+  async def test_U26_legacy_ai_first_request(self):
+    await self.post("ideas","舊想法",enable=False)
+    await self.post("ideas","AI 1",enable=False)
+    ch = self.channels[self.s.channels["ideas"]]
+    self.assertIn("尚未啟用",ch.send.await_args.args[0])
+    await self.post("study","AI 1")
+    self.model.assert_not_awaited()
+    await self.post("ideas","AI 1")
+    self.model.assert_awaited_once()
+    await self.post("ideas","AI 1")
+    self.assertIn("已分析",ch.send.await_args.args[0])
+    self.assertEqual(self.db.execute("SELECT record_id,state FROM llm_response").fetchall(),[(1,"ready")])
+    self.assertEqual(self.db.execute("SELECT count(*) FROM record").fetchone()[0],1)
+    await self.post("ideas","!noai 私人內容")
+    await self.post("ideas","AI 2")
+    self.model.assert_awaited_once()
+
+  async def test_U28_distinct_tag_buttons(self):
+    for n in range(1,10):
+      await self.post("ideas",f"想法內容{n}",enable=False)
+    await self.admin("啟用AI 想法")
+    await self.admin("確認啟用AI 想法")
+    ch = self.channels[self.s.channels["ideas"]]
+    ch.send.reset_mock()
+    await self.post("ideas","清單",enable=False)
+    view = ch.send.await_args_list[0].kwargs["view"]
+    for index,n in ((0,9),(2,7)):
+      self.assertIn(f"記錄 #{n}",view.children[1+2*index].content)
+      button = next(b for b in view.children[2+2*index].children if b.label and b.label.startswith("標籤"))
+      self.assertEqual(button.label,f"標籤 #{n}")
+      self.assertTrue(button.custom_id.startswith(f"tags:{n}:"))
+      msg = SimpleNamespace(id=4000+n,edit=AsyncMock())
+      ch.send.return_value = msg
+      i = SimpleNamespace(client=self.client,user=SimpleNamespace(id=11,bot=False),guild_id=22,
+        channel_id=ch.id,channel=ch,message=msg,id=200+n,response=AsyncMock(),followup=AsyncMock())
+      i.data = {"custom_id":"tags:999:wrong"}
+      await button.callback(i)
+      self.assertIn("不符",i.response.send_message.await_args.args[0])
+      i.data = {"custom_id":button.custom_id}
+      await button.callback(i)
+      await asyncio.gather(*self.client.ai.tasks)
+      self.assertEqual(self.model.await_args.args[1],f"想法內容{n}")
+      self.assertEqual(self.db.execute("SELECT record_id FROM llm_response ORDER BY id DESC LIMIT 1").fetchone(),(n,))
+
+  async def test_U27_live_tag_highlight(self):
+    for key,n in (("ideas",1),("study",2)):
+      await self.post(key,"未分析筆記",enable=False)
+      await self.admin("啟用AI "+("學習" if key=="study" else "想法"))
+      await self.admin("確認啟用AI "+("學習" if key=="study" else "想法"))
+      ch = self.channels[self.s.channels[key]]
+      listing = await self.post(key,"清單",enable=False)
+      first = ch.send.await_args.kwargs["view"]
+      def tag(view):
+        return next(b for b in view.walk_children() if getattr(b,"label",None)==f"標籤 #{n}")
+      self.assertEqual(tag(first).style,discord.ButtonStyle.secondary)
+      msg = SimpleNamespace(id=3000+n,edit=AsyncMock())
+      ch.send.return_value = msg
+      i = SimpleNamespace(client=self.client,user=SimpleNamespace(id=11,bot=False),guild_id=22,
+        channel_id=ch.id,channel=ch,message=msg,id=100+n,response=AsyncMock(),followup=AsyncMock())
+      i.response.is_done = Mock(return_value=True)
+      await tag(first).callback(i)
+      await asyncio.gather(*self.client.ai.tasks)
+      self.assertEqual(self.model.await_count,n)
+      control = msg.edit.await_args.kwargs["view"].children[0]
+      await control.callback(i)
+      active = listing.edit.await_args.kwargs["view"]
+      self.assertEqual(tag(active).style,discord.ButtonStyle.success)
+      with patch("dcbot.llm.complete",return_value='{"answer":"新的面向","keywords":["Python","AsyncIO"]}') as more:
+        await tag(active).callback(i)
+        self.assertIn("未分析筆記",more.await_args.args[0])
+        self.assertIn("Python",more.await_args.args[0])
+        panel = i.followup.send.await_args.kwargs["view"]
+        self.assertIn("✓ Python",[b.label for b in panel.children])
+        await next(b for b in panel.children if b.label=="手動編輯").callback(i)
+        i.response.send_modal.assert_awaited_once()
+        i.id += 100
+        await next(b for b in panel.children if b.label=="AsyncIO").callback(i)
+        panel = i.response.edit_message.await_args.kwargs["view"]
+        self.assertIn("✓ AsyncIO",[b.label for b in panel.children])
+        await next(b for b in panel.children if b.label=="再探索").callback(i)
+        self.assertIn("AsyncIO",more.await_args.args[0])
+        self.assertEqual(more.await_count,2)
+        i.id += 100
+        await next(b for b in panel.children if b.label=="✓ AsyncIO").callback(i)
+      i.id += 100
+      await control.callback(i)
+      self.assertEqual(tag(listing.edit.await_args.kwargs["view"]).style,discord.ButtonStyle.secondary)
+      await tag(first).callback(i)
+      self.assertIn("未分析筆記",i.followup.send.await_args.args[0])
+      self.assertIn("Python",[b.label for b in i.followup.send.await_args.kwargs["view"].children])
+      self.assertEqual(self.model.await_count,n)
+
   async def test_K06_buttons(self):
     p = await self.post()
     view = p.edit.await_args.kwargs["view"]
@@ -270,6 +362,7 @@ class KnowledgeFlow(unittest.IsolatedAsyncioTestCase):
       await self.client.on_message(msg)
       await self.client.on_message(msg)
       self.assertEqual(send.await_count,1)
+      self.assertEqual(send.await_args.kwargs["parts"],3)
       await self.admin("停用AI 學習")
       msg.id = 79
       await self.client.on_message(msg)

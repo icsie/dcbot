@@ -2,12 +2,16 @@
 from datetime import UTC
 
 from .changes import Changes
+from .discussion import title
 from .routing import Purpose
 from .todos import InvalidTime
 
+PAGE_SIZE = 10
 
-def active(db, source, offset=0, record=None):
-  rows = db.execute("""
+
+def active(db, source, offset=0, record=None, oldest=False):
+  direction = 'ASC' if oldest else 'DESC'
+  rows = db.execute(f"""
     SELECT t.id,t.record_id,t.cadence,t.anchor,t.next_period,r.content,r.edited_utc,
       r.source_state,min(o.due) AS due,min(o.notify) AS notify,count(o.id) AS pending
     FROM todo t JOIN record r ON r.id=t.record_id
@@ -15,7 +19,7 @@ def active(db, source, offset=0, record=None):
     WHERE r.space_id=1 AND r.author_id=? AND r.channel_id=? AND r.kind='TODO'
       AND r.source_state!='pending' AND (? IS NULL OR r.id=?)
       AND (t.anchor IS NULL OR t.next_period IS NOT NULL OR o.id IS NOT NULL)
-    GROUP BY t.id ORDER BY julianday(r.created_utc) DESC,r.id DESC LIMIT 11 OFFSET ?
+    GROUP BY t.id ORDER BY julianday(r.created_utc) {direction},r.id {direction} LIMIT 11 OFFSET ?
   """, (str(source.user_id), str(source.channel_id), record, record, offset))
   return [dict(row) for row in rows]
 
@@ -90,11 +94,13 @@ def record_item(db, row, source, records):
       tasks = active(db,origin,record=row["id"])
       if tasks:
         return dict(tasks[0],target="待辦",channel_id=row["channel_id"])
-  return dict(row,target="記錄")
+  tagged = bool(row["tags"]) if "tags" in row.keys() else bool(db.execute(
+    "SELECT 1 FROM record_tag WHERE record_id=? LIMIT 1",(row["id"],)).fetchone())
+  return dict(row,target="記錄",tagged=tagged)
 
 
-def reminder_items(db, records, source, offset):
-  rows = db.execute("""
+def reminder_items(db, records, source, offset, direction):
+  rows = db.execute(f"""
     SELECT * FROM (
       SELECT message, 'record' AS category, t.record_id AS ref FROM delivery d
         JOIN todo t ON t.id=d.task
@@ -105,7 +111,7 @@ def reminder_items(db, records, source, offset):
       SELECT 1 FROM record r WHERE r.author_id=? AND r.source_state!='pending'
       AND r.id=CASE WHEN x.category='record' THEN x.ref ELSE
         (SELECT a.record_id FROM study_card c JOIN llm_response a ON a.id=c.response_id WHERE c.id=x.ref) END))
-    ORDER BY CAST(message AS INTEGER) DESC LIMIT 11 OFFSET ?
+    ORDER BY CAST(message AS INTEGER) {direction} LIMIT 11 OFFSET ?
   """, (str(source.user_id),offset))
   result = []
   for message, category, ref in rows:
@@ -121,38 +127,48 @@ def reminder_items(db, records, source, offset):
   return result
 
 
-def fetch(records, source, page, record=None):
+def fetch(records, source, page, record=None, oldest=False, status=''):
+  direction = 'ASC' if oldest else 'DESC'
   with records._session(source) as (db, route):
-    offset = (page-1)*10
+    offset = (page-1)*PAGE_SIZE
     if route.purpose == Purpose.ADMIN:
       return [rule_item(r) for r in db.execute(
-        "SELECT * FROM life_rule ORDER BY id DESC LIMIT 11 OFFSET ?", (offset,))]
+        f"SELECT * FROM life_rule WHERE (?='' OR enabled=?) ORDER BY id {direction} LIMIT 11 OFFSET ?",
+        (status,status=="啟用",offset))]
     if route.purpose == Purpose.TODO:
-      return [dict(r,target="待辦") for r in active(db,source,offset)]
+      if status=="已完成":
+        return [dict(r,target="已完成") for r in db.execute(f"""
+          SELECT r.id,r.content,max(o.finished) AS finished FROM todo t JOIN record r ON t.record_id=r.id
+          JOIN occurrence o ON o.task=t.id WHERE o.finished IS NOT NULL AND r.space_id=1
+          AND r.author_id=? AND r.channel_id=? AND r.source_state!='pending'
+          GROUP BY r.id ORDER BY finished {direction},r.id {direction} LIMIT 11 OFFSET ?
+        """,(str(source.user_id),str(source.channel_id),offset))]
+      return [dict(r,target="待辦") for r in active(db,source,offset,oldest=oldest)]
     if route.purpose == Purpose.REMINDER:
-      return reminder_items(db,records,source,offset)
-    rows = db.execute("""
+      return reminder_items(db,records,source,offset,direction)
+    rows = db.execute(f"""
       SELECT * FROM (
         SELECT r.id,r.channel_id,r.message_id,r.created_utc,r.source_state,r.kind,
           r.edited_utc,r.content,(SELECT filename FROM attachment WHERE record_id=r.id
-          ORDER BY position LIMIT 1) AS filename,NULL AS thread,NULL AS discussion_id,NULL AS summary
+          ORDER BY position LIMIT 1) AS filename,NULL AS thread,NULL AS discussion_id,NULL AS summary,NULL AS ordinal,NULL AS answer
         FROM record r WHERE r.space_id=1 AND r.author_id=? AND r.source_state!='pending'
           AND (? OR r.channel_id=?) AND (? IS NULL OR r.id=?)
         UNION ALL
         SELECT r.id,r.channel_id,r.message_id,d.created_utc,r.source_state,r.kind,
-          r.edited_utc,r.content,NULL,d.thread_id,d.id,d.summary FROM discussion d
+          r.edited_utc,r.content,NULL,d.thread_id,d.id,d.summary,row_number() OVER (PARTITION BY r.id ORDER BY d.id),a.answer FROM discussion d
           JOIN llm_response a ON a.id=d.response_id JOIN record r ON r.id=a.record_id
           WHERE ? AND r.space_id=1 AND r.author_id=? AND r.source_state!='pending'
-      ) ORDER BY julianday(created_utc) DESC,id DESC LIMIT 11 OFFSET ?
+      ) ORDER BY julianday(created_utc) {direction},id {direction},discussion_id {direction} LIMIT 11 OFFSET ?
     """, (str(source.user_id),route.purpose==Purpose.SEARCH,str(source.channel_id),record,record,
           route.purpose==Purpose.DISCUSSION,str(source.user_id),offset))
-    return [dict(r,target="討論") if r["thread"] else record_item(db,r,source,records) for r in rows]
+    return [dict(r,target="討論",title=title(r["id"],r["content"],r["ordinal"],r["answer"]))
+            if r["thread"] else record_item(db,r,source,records) for r in rows]
 
 
 def auxiliary(client, source, item, action, value):
   """處理規則、討論摘要與學習卡，永不將其編號當作原文編號。"""
   target = item["target"]
-  stale = "資料已變更或不存在，請重新整理清單。"
+  stale = "資料已變更或不存在，請用 /list 或 /search 重開。"
   with client.records._session(source,write=True) as (db, route):
     if target=="規則" and route.purpose in (Purpose.ADMIN,Purpose.REMINDER):
       current = db.execute("SELECT * FROM life_rule WHERE id=?", (item["id"],)).fetchone()

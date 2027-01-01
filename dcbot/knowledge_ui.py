@@ -119,7 +119,9 @@ async def dispatch(i, op, key, value, channel, original=None):
     async with client.knowledge_lock:
       if op in ("toggle","custom","all"):
         data = await asyncio.to_thread(knowledge.operate,*args,op,value,i.id)
-        await original.edit(view=answer_view(channel,key,data))
+        from .list_ui import tags_changed
+        await asyncio.gather(original.edit(view=answer_view(channel,key,data)),
+          tags_changed(client,data[0]["record_id"],i))
         return await reply(i,data[4]+f" 相關 {len(data[2])} 筆。")
       if op in ("read","link","ignore"):
         return await reply(i,await asyncio.to_thread(knowledge.operate,*args,op,value))
@@ -143,7 +145,8 @@ async def dispatch(i, op, key, value, channel, original=None):
                          menu.add("確認建立關聯","link",key,value))
     if op in ("discuss","merge"):
       extra = f"及 #{value} 原文" if value else ""
-      return await reply(i,f"將在私人 #ai討論 建立討論串。每次提問會送出 #{row['record_id']} 原文、"
+      name = await asyncio.to_thread(discussion.next_title,client.records,source,key)
+      return await reply(i,f"將在私人 #ai討論 建立「{name}」。每次提問會送出 #{row['record_id']} 原文、"
                          f"回答、已採用標籤{extra}及最近 7 則對話至地端模型。",
                          menu.add("確認開始","begin",key,value))
     if op=="begin":
@@ -153,7 +156,8 @@ async def dispatch(i, op, key, value, channel, original=None):
       parent = client.get_channel(client.channels["ai"])
       if not private_channel(parent,source,client.user.id) or parent.guild.id!=source.guild_id:
         raise knowledge.Invalid("#ai討論 未通過私人權限檢查。")
-      thread = await parent.create_thread(name=f"討論 #{row['record_id']}",
+      name = await asyncio.to_thread(discussion.next_title,client.records,source,key)
+      thread = await parent.create_thread(name=name,
         type=discord.ChannelType.private_thread,invitable=False)
       await asyncio.to_thread(discussion.begin,client.records,source,key,thread.id,value)
       await thread.add_user(i.user)
@@ -218,7 +222,8 @@ async def thread_message(client,message):
       if context:
         summary = text=="整理摘要"
         prompt = "以繁體中文整理討論摘要與下一步。" if summary else "依提供的資料以繁體中文回答最後一個問題。"
-        result = await llm.complete(context,system=llm.LANGUAGE + prompt)
+        result = await llm.complete(context,system=llm.LANGUAGE + prompt+
+          "請一次完整說明，必要時詳列步驟與範例，不要要求使用者輸入繼續。",parts=3)
         await send(await run(answer=result,event=message.id,summary=summary))
     except (knowledge.Invalid,llm.LLMError) as error:
       await send(str(error))

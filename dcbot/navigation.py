@@ -1,6 +1,7 @@
 """Discord 操作面板與短效選單。所有互動都重新檢查私人頻道。"""
 
 import asyncio
+import json
 import discord
 
 from . import guide
@@ -91,7 +92,44 @@ def panel(client):
   menu = Menu(client.admin_source.channel_id, persistent=True)
   for action, label in QUICK.items():
     menu.link(label, action)
-  return menu
+  return menu.link("我的常用","favorites")
+
+
+def preferences(client,change=None):
+  # 只有介面選項，無私人內容。每個私人空間獨立，原子替換。
+  path = client.records.root / f"favorites-{client.admin_source.user_id}.json"
+  try:
+    data = json.loads(path.read_text(encoding="utf8"))
+    selected = [k for k in QUICK if k in data] if isinstance(data,list) else []
+  except (FileNotFoundError,ValueError):
+    selected = []
+  if change in QUICK:
+    if change in selected:
+      selected.remove(change)
+    else:
+      selected.append(change)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(selected),encoding="utf8")
+    temp.replace(path)
+  return selected
+
+
+async def favorites(i,source,key):
+  client = i.client
+  try:
+    async with client.panel_lock:
+      selected = await asyncio.to_thread(preferences,client,key)
+  except OSError:
+    return await reply(i,"常用設定讀寫失敗，請檢查資料目錄權限。")
+  menu = Menu(source.channel_id)
+  if key=="manage":
+    for action,label in QUICK.items():
+      menu.link(("移除 " if action in selected else "收藏 ")+label,"favorites",action)
+    return await reply(i,"選擇要加入或移除的功能。",menu)
+  for action in selected:
+    menu.link(QUICK[action],action)
+  menu.link("管理常用","favorites","manage")
+  return await reply(i,"我的常用" if selected else "按「管理常用」加入常用功能。",menu)
 
 
 def help_menu(client, source, term=""):
@@ -149,8 +187,14 @@ async def navigate(interaction, source, action, key=None):
     query = f"原文 {key}" if action == "original" else row["subject"] + "狀態"
     answer = await asyncio.to_thread(client.search.query, client.search_source, query)
     return await reply(interaction, answer)
+  if action=="retry" and route.name in ("學習","想法"):
+    await interaction.response.defer(ephemeral=True,thinking=True)
+    await client.queue_analysis(source,key,retry=True)
+    return await reply(interaction,"請查看本頻道的 AI 處理結果。",deferred=True)
   if source != client.admin_source:
     return await reply(interaction, "請在私人 #管理 使用這個功能。")
+  if action=="favorites":
+    return await favorites(interaction,source,key)
   if action == "panel":
     return await reply(interaction, PANEL, panel(client))
   if action=="ai":
@@ -220,6 +264,8 @@ async def pin_panel(client, channel):
     try:
       async for message in channel.pins(limit=None):
         if message.author.id == client.user.id and message.content == PANEL:
+          if isinstance(message,discord.Message):
+            await message.edit(view=panel(client))
           return f"操作面板已置頂。{message.jump_url}"
     except discord.HTTPException:
       return "無法讀取置頂清單，請檢查讀取訊息歷史權限。可先輸入 help 使用快速操作。"
